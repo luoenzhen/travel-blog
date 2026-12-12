@@ -188,3 +188,48 @@ test('multi-night import reconciles daily stay copies through edit, delete and r
     assert.deepEqual(bookings(saved).stays.map(s => s.name), ['Legacy hotel']);
     assert.equal(saved.budget.actualSpending.accommodation, 0);
 });
+
+test('Magic Wand filters conflicts, duplicates and unsuitable suggestions without calling Gemini', async () => {
+    let prompt;
+    const idea = (name, startTime, endTime) => ({ name, startTime, endTime,
+        environment: 'indoor', cost: '25', location: { name: 'Kyoto' } });
+    const suggestions = [
+        idea('Too early', '08:00', '09:00'),
+        idea('Lunch', '09:00', '10:00'),
+        idea('Museum', '10:00 AM', '11:00 AM'),
+        idea('Museum', '15:00', '16:00'),
+        idea('Overlap', '10:30', '11:30'),
+        idea('During train', '11:00', '11:30'),
+        idea('During lunch', '12:30', '13:30'),
+        { ...idea('Park', '14:00', '15:00'), environment: 'outdoor' }
+    ];
+    const previous = process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+    process.env.NEXT_PUBLIC_GEMINI_API_KEY = 'test-only';
+    const ai = load('lib/ai.ts', {
+        '@google/generative-ai': { GoogleGenerativeAI: class {
+            getGenerativeModel() {
+                return { generateContent: async ([input]) => {
+                    prompt = input;
+                    return { response: { text: () => JSON.stringify(suggestions) } };
+                } };
+            }
+        } }
+    });
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_GEMINI_API_KEY;
+    else process.env.NEXT_PUBLIC_GEMINI_API_KEY = previous;
+    const generate = mode => ai.generateMagicDayActivities('Kyoto', '2026-01-01',
+        [idea('Lunch', '12:00 PM', '1:00 PM')], undefined, 'Kyoto', {
+            mode, currency: 'JPY', now: '09:00', instructions: 'Quiet museums',
+            transport: [{ departureTime: stamp('2026-01-01T11:00'), arrivalTime: stamp('2026-01-01T12:00') }]
+        });
+    const gaps = await generate('gaps');
+    assert.deepEqual(gaps.map(a => a.name), ['Museum', 'Park']);
+    assert.equal(gaps[0].currency, 'JPY');
+    assert.equal(gaps[0].cost, 25);
+    assert.match(prompt, /free intervals/);
+    assert.deepEqual((await generate('rain')).map(a => a.name), ['Museum']);
+    await generate('nearby');
+    assert.match(prompt, /walking distance/);
+    await generate('custom');
+    assert.match(prompt, /Quiet museums/);
+});

@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { Trip, Activity, AccommodationDetails } from "@/types";
+import { Trip, Activity, AccommodationDetails, TransportationDetails } from "@/types";
+import { format } from "date-fns";
 import { Timestamp } from "firebase/firestore";
 
 const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
@@ -107,12 +108,31 @@ export async function generateMagicItinerary(prompt: string, startDate: string, 
     }
 }
 
+const planningGoals = {
+    plan: 'Plan a varied day with time for meals and travel.',
+    gaps: 'Only fill free intervals between or around existing plans. Leave time for transfers.',
+    nearby: 'Suggest attractions within walking distance of the supplied location.',
+    rain: 'Suggest only indoor, weather-protected activities for a rainy day.',
+    custom: 'Follow these traveler preferences within the available time and location.'
+};
+export type MagicMode = keyof typeof planningGoals;
+
+function minutes(value: string) {
+    const match = typeof value === 'string' && value.trim().match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+    if (!match) return NaN;
+    const h = Number(match[1]);
+    const m = Number(match[2]);
+    if (m > 59 || (match[3] ? h < 1 || h > 12 : h > 23)) return NaN;
+    return (match[3] ? h % 12 + (/pm/i.test(match[3]) ? 12 : 0) : h) * 60 + m;
+}
+
 export async function generateMagicDayActivities(
     destination: string,
     date: string,
     existingActivities: Activity[],
-    accommodation?: AccommodationDetails,
-    languageContext: string = ""
+    accommodation: AccommodationDetails | undefined,
+    languageContext: string,
+    options: { mode: MagicMode; instructions: string; transport: TransportationDetails[]; currency: string; now?: string }
 ): Promise<Activity[]> {
     if (!apiKey) {
         throw new Error("Gemini API key is missing.");
@@ -124,9 +144,19 @@ export async function generateMagicDayActivities(
         ? `STRICT GEOGRAPHIC BOUNDARY: The user is currently at or near: ${destination}. Existing activities for today are: ${existingActivities.map(a => `${a.name} at ${a.location?.name}`).join('; ')}. `
         : `STRICT GEOGRAPHIC BOUNDARY: The user is visiting: ${destination}. `;
 
-    const systemPrompt = `You are a professional travel planner. Generate a list of 3-5 engaging activities for a single day.
+    const occupied = existingActivities.map(a => [minutes(a.startTime), minutes(a.endTime)]);
+    for (const leg of options.transport) {
+        const arrival = leg.arrivalTime.toDate();
+        occupied.push([minutes(format(leg.departureTime.toDate(), 'HH:mm')),
+            format(arrival, 'yyyy-MM-dd') === date ? minutes(format(arrival, 'HH:mm')) : 1440]);
+    }
+    const earliest = options.now ? minutes(options.now) : 0;
+    const systemPrompt = `You are a professional travel planner. Generate up to 5 new activities for a single day.
+    ${planningGoals[options.mode]} ${options.mode === 'custom' ? JSON.stringify(options.instructions) : ''}
+    Return [] if nothing fits. Avoid duplicates and overlapping activities. Use ${options.currency} for estimated costs.
+    Start no earlier than ${options.now || '00:00'}. Occupied intervals in minutes after midnight: ${JSON.stringify(occupied)}.
     The date is ${date}.
-    ${accommodation ? `The user is staying at: ${accommodation.name}, ${accommodation.location.name}. MANDATORY: All activities MUST be within walking distance or a short local commute from this specific address.` : ''}
+    ${accommodation ? `The user is staying at: ${accommodation.name}, ${accommodation.location?.name || accommodation.address}. MANDATORY: All activities MUST be within walking distance or a short local commute from this specific address.` : ''}
     ${existingContext}
     
     CRITICAL RULES:
@@ -168,18 +198,27 @@ export async function generateMagicDayActivities(
 
         const activities = JSON.parse(jsonMatch[0]);
 
-        const activitiesArr = activities as Array<{
-            name: string;
-            location: { name: string };
-        }>;
-
-        return activitiesArr.map((act) => {
+        const names = new Set(existingActivities.map(a => a.name.trim().toLowerCase()));
+        const activitiesArr = (activities as Activity[]).filter(act => {
+            if (typeof act?.name !== 'string' || !act.name.trim() || !act.location?.name) return false;
+            const name = act.name.trim().toLowerCase();
+            const start = minutes(act.startTime);
+            const end = minutes(act.endTime);
+            if (names.has(name) || !(start >= earliest && end > start)) return false;
+            if (occupied.some(([from, to]) => start < to && end > from)) return false;
+            if (options.mode === 'rain' && act.environment !== 'indoor') return false;
+            names.add(name);
+            occupied.push([start, end]);
+            return true;
+        });
+        return activitiesArr.slice(0, 5).map((act) => {
             const randomSalt = Math.floor(Math.random() * 1000);
             const query = encodeURIComponent(`professional photography ${act.name} ${act.location?.name || ''} scenery`);
             return {
                 ...act,
                 id: Math.random().toString(36).substring(2, 11),
-                currency: 'USD',
+                currency: options.currency,
+                cost: Math.max(0, Number(act.cost) || 0),
                 photos: [],
                 imageUrl: `https://www.bing.com/th?q=${query}&w=1200&h=600&c=4&rs=1&qlt=90&cdv=1&pid=16.1&r=${randomSalt}`
             } as unknown as Activity;

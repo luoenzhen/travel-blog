@@ -18,7 +18,7 @@ import BudgetModal from '@/components/trips/BudgetModal';
 import AddPhotoModal from '@/components/trips/AddPhotoModal';
 import { Activity, TransportationDetails, AccommodationDetails, DayPlan, TripBudget, Media } from '@/types';
 import { MapProviderKey, outOfChina } from '@/lib/maps';
-import { generateMagicDayActivities, geocodeLocations } from '@/lib/ai';
+import { generateMagicDayActivities, geocodeLocations, type MagicMode } from '@/lib/ai';
 import dynamic from 'next/dynamic';
 import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
@@ -38,7 +38,7 @@ import {
 } from '@dnd-kit/core';
 import { CSS } from '@dnd-kit/utilities';
 
-function DraggableMagicWand({ isGenerating }: { isGenerating: boolean }) {
+function DraggableMagicWand({ isGenerating, onOpen }: { isGenerating: boolean; onOpen: () => void }) {
     const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
         id: 'magic-wand',
     });
@@ -51,12 +51,15 @@ function DraggableMagicWand({ isGenerating }: { isGenerating: boolean }) {
     return (
         <button
             ref={setNodeRef}
-            style={style}
+            style={{ ...style, touchAction: 'none', minHeight: 44, minWidth: 44 }}
             {...listeners}
             {...attributes}
             disabled={isGenerating}
             className={`flex items-center justify-center gap-1.5 p-1.5 sm:px-3 sm:py-1.5 bg-gradient-to-br from-purple-500 to-indigo-600 text-white rounded-lg shadow-md hover:shadow-lg hover:scale-105 transition-all group/magic disabled:opacity-50 cursor-grab active:cursor-grabbing ${isDragging ? 'opacity-50' : 'animate-bounce-subtle'}`}
-            title="Drag me to a day to generate magic activities!"
+            onClick={onOpen}
+            aria-label={isGenerating ? 'Generating activities' : 'Magic Wand'}
+            aria-haspopup="dialog"
+            title="Open Magic Wand or drag onto a day"
         >
             {isGenerating ? (
                 <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -115,6 +118,9 @@ export default function TripDetailsPage() {
     const [editingTransport, setEditingTransport] = useState<TransportationDetails | undefined>(undefined);
     const [editingActivity, setEditingActivity] = useState<Activity | undefined>(undefined);
     const [isMagicGenerating, setIsMagicGenerating] = useState(false);
+    const wand = useRef<HTMLDialogElement>(null);
+    const [magicDay, setMagicDay] = useState('');
+    const [magicMode, setMagicMode] = useState<MagicMode>('plan');
 
     const [focusedActivityId, setFocusedActivityId] = useState<string | null>(null);
     const [customMapLocation, setCustomMapLocation] = useState<{ lat: number; lng: number; name?: string; } | null>(null);
@@ -582,8 +588,8 @@ export default function TripDetailsPage() {
         }
     };
 
-    const handleMagicGenerateDay = async (day: DayPlan) => {
-        if (!activeTrip) return;
+    const handleMagicGenerateDay = async (day: DayPlan, mode: MagicMode = 'plan', instructions = '') => {
+        if (!activeTrip || isMagicGenerating) return;
         setIsMagicGenerating(true);
 
         try {
@@ -620,23 +626,32 @@ export default function TripDetailsPage() {
                 dateStr,
                 dayActivitiesArr,
                 accommodation,
-                languageContext
+                languageContext,
+                { mode, instructions, transport: day.transportation || [], currency: activeTrip.budget?.currency || 'USD',
+                    now: isSameDay(day.date.toDate(), new Date()) ? format(new Date(), 'HH:mm') : undefined }
             );
 
-            // Add each activity sequentially and keep track of IDs for UNDO
-            const generatedIds: string[] = [];
-            for (const activity of newActivities) {
-                const activityId = activity.id || crypto.randomUUID();
-                const activityWithId = { ...activity, id: activityId };
-                await addActivity(activeTrip.id, day.id, activityWithId);
-                generatedIds.push(activityId);
+            if (!newActivities.length) {
+                alert('No new activities fit this schedule. Try another day or change your instructions.');
+                return;
             }
-
-            // Store for undo
-            setLastGeneratedIds(prev => ({
-                ...prev,
-                [day.id]: generatedIds
-            }));
+            const current = useTripStore.getState().activeTrip;
+            if (!current || current.id !== activeTrip.id) return;
+            const target = current.days.find(d => d.id === day.id);
+            if (!target || target.activities !== day.activities ||
+                JSON.stringify(target.transportation) !== JSON.stringify(day.transportation)) {
+                alert('The schedule changed while planning. Please try again.');
+                return;
+            }
+            const spending = current.budget.actualSpending;
+            await updateTripDetails(current.id, {
+                days: current.days.map(d => d.id === day.id ? { ...d, activities: [...d.activities, ...newActivities] } : d),
+                budget: { ...current.budget, actualSpending: {
+                    ...spending, activities: (spending.activities || 0) + newActivities.reduce((total, a) => total + (a.cost || 0), 0)
+                } }
+            });
+            setLastGeneratedIds(prev => ({ ...prev, [day.id]: newActivities.map(a => a.id) }));
+            jumpToDay(day.id);
         } catch (error: unknown) {
             console.error("Magic generate failed:", error);
             const message = error instanceof Error ? error.message : "Failed to generate activities.";
@@ -1074,7 +1089,11 @@ export default function TripDetailsPage() {
                             <h1 className="font-bold text-lg truncate">{showMap && mapOverlayInfo ? mapOverlayInfo.title : activeTrip.title}</h1>
                             <p className="truncate text-xs text-gray-500 dark:text-gray-300">{activeTrip.destination} · {format(startDate, 'd MMM')}{!isSameDay(startDate, endDate) && ' – ' + format(endDate, 'd MMM yyyy')}</p>
                         </div>
-                        {activeTab === 'itinerary' && <DraggableMagicWand isGenerating={isMagicGenerating} />}
+                        {activeTab === 'itinerary' && <DraggableMagicWand isGenerating={isMagicGenerating} onOpen={() => {
+                            setMagicDay((selected || today || processedDays[0])?.id || '');
+                            setMagicMode('plan');
+                            wand.current?.showModal();
+                        }} />}
                         <button className="hidden lg:flex gap-2 items-center p-3" onClick={() => setActiveTab(showMap ? 'itinerary' : 'map')}><MapIcon size={18} />{showMap ? 'Bookings' : 'Map'}</button>
                         <button className="hidden lg:flex gap-2 items-center p-3" onClick={() => setIsBudgetModalOpen(true)}><Wallet size={18} />Budget</button>
                         {showMap && <select aria-label="Map provider" value={mapProvider} onChange={e => setMapProvider(e.target.value)} className="p-2 text-sm bg-transparent dark:bg-gray-800">
@@ -1095,6 +1114,44 @@ export default function TripDetailsPage() {
                         </button>)}
                 </div>}
                 </header>
+                <dialog ref={wand} aria-labelledby="wand-title" className="m-auto w-[min(92vw,440px)] max-h-[90dvh] rounded-2xl dark:bg-gray-800 dark:text-white backdrop:bg-slate-950/60">
+                    <form className="p-5 space-y-4" onSubmit={e => {
+                        e.preventDefault();
+                        const day = processedDays.find(d => d.id === magicDay);
+                        if (!day) return;
+                        const instructions = String(new FormData(e.currentTarget).get('instructions') || '').trim();
+                        if (magicMode === 'custom' && !instructions) {
+                            alert('Enter your instructions before generating activities.');
+                            return;
+                        }
+                        wand.current?.close();
+                        void handleMagicGenerateDay(day, magicMode, instructions);
+                    }}>
+                        <div className="flex items-center justify-between">
+                            <h2 id="wand-title" className="text-xl font-bold">Magic Wand</h2>
+                            <button type="button" aria-label="Close Magic Wand" className="p-3" onClick={() => wand.current?.close()}><X size={20} /></button>
+                        </div>
+                        <div className="flex gap-2 items-end">
+                            <label className="flex-1 min-w-0 text-sm font-semibold">Day to plan
+                                <select required value={magicDay} onChange={e => setMagicDay(e.target.value)} className="block w-full mt-1 border dark:border-gray-600 rounded-xl p-3 bg-transparent dark:bg-gray-800">
+                                    {processedDays.map(day => <option key={day.id} value={day.id}>Day {day.dayNumber} · {format(day.date.toDate(), 'EEE d MMM')}</option>)}
+                                </select>
+                            </label>
+                            {today && <button type="button" onClick={() => setMagicDay(today.id)} className="p-3 text-sm font-semibold text-indigo-700 bg-indigo-50 rounded-xl">Today</button>}
+                        </div>
+                        <fieldset className="grid gap-1">
+                            <legend className="text-sm font-semibold mb-1">What would you like to do?</legend>
+                            {([['plan', 'Plan this day'], ['gaps', 'Fill gaps in my schedule'], ['nearby', 'Find nearby attractions'],
+                                ['rain', 'Find rainy-day alternatives'], ['custom', 'Use custom instructions']] as const).map(([key, label]) =>
+                                <label key={key} className="flex items-center gap-3 p-3 text-sm rounded-xl cursor-pointer has-[:checked]:bg-indigo-50 dark:has-[:checked]:bg-indigo-950">
+                                    <input type="radio" name="mode" checked={magicMode === key} onChange={() => setMagicMode(key)} className="accent-indigo-600 w-4 h-4" />{label}
+                                </label>)}
+                        </fieldset>
+                        {magicMode === 'custom' && <textarea name="instructions" required maxLength={600} aria-label="Custom instructions" placeholder="Try a quiet afternoon with a museum and vegetarian lunch" className="w-full rounded-xl p-3 text-sm border dark:border-gray-600 bg-transparent" />}
+                        <p className="text-xs leading-5 text-gray-600 dark:text-gray-300">Gemini uses your trip details to add activities. Existing plans stay in place. You can undo the latest batch on the day card.</p>
+                        <button disabled={!magicDay || isMagicGenerating} className="w-full rounded-xl py-3 bg-indigo-600 text-white font-semibold disabled:opacity-50">Generate activities</button>
+                    </form>
+                </dialog>
                 <dialog ref={menu} aria-label="Trip options" className="m-auto w-[min(92vw,400px)] rounded-2xl p-5 dark:bg-gray-800 dark:text-white backdrop:bg-black/50">
                     <div className="flex items-center justify-between"><strong>Trip options</strong><button className="p-3" aria-label="Close" onClick={() => menu.current?.close()}><X size={20}/></button></div>
                     <p className="text-sm text-gray-500 dark:text-gray-300 mb-3">{user ? user.displayName || 'Signed in' : 'Guest mode · Saved on this device'}</p>
