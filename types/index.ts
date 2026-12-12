@@ -131,6 +131,7 @@ export interface Comment {
 // Trip Types
 export interface Trip {
     guestTripId?: string;
+    archived?: boolean;
     id: string;
     userId: string;
 

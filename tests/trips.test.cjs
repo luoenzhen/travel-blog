@@ -119,3 +119,72 @@ test('offline sync retains guest data and retries safely after reconnect', async
     await syncGuestTrips();
     assert.equal(docs.length, 1);
 });
+
+const { tripGroup, bookings, todayPlan } = load('lib/tripView.ts');
+const { Timestamp } = require('firebase/firestore');
+const stamp = local => Timestamp.fromDate(new Date(local));
+
+test('trip groups use local calendar days, including the full final day', () => {
+    const trip = { startDate: stamp('2026-01-02T00:00'), endDate: stamp('2026-01-03T00:00') };
+    assert.equal(tripGroup(trip, new Date('2026-01-01T23:59')), 'Upcoming');
+    assert.equal(tripGroup(trip, new Date('2026-01-02T00:00')), 'Travelling');
+    assert.equal(tripGroup(trip, new Date('2026-01-03T23:59')), 'Travelling');
+    assert.equal(tripGroup(trip, new Date('2026-01-04T00:00')), 'Completed');
+    assert.equal(tripGroup({ ...trip, archived: true }, new Date()), 'Archived');
+});
+
+test('Today ranks timed events and only shows check-in on arrival day', () => {
+    const stay = { id: 's', name: 'Inn', checkInDate: '2026-01-01', checkOutDate: '2026-01-03',
+        checkInTime: '3:00 PM', checkOutTime: '10:00 AM', cost: 180 };
+    const day = { activities: [{ name: 'Walk', startTime: '' }], accommodation: stay };
+    const trip = { stays: [stay], days: [day] };
+    const plan = local => todayPlan(trip, day, new Date(local));
+    assert.equal(plan('2026-01-01T14:30').next.name, 'Check in · Inn');
+    assert.deepEqual(plan('2026-01-01T14:30').costs, { USD: 180 });
+    assert.equal(plan('2026-01-02T14:30').next, undefined);
+    assert.equal(plan('2026-01-02T14:30').tonight.name, 'Inn');
+    assert.deepEqual(plan('2026-01-02T14:30').costs, {});
+    assert.equal(plan('2026-01-03T09:00').next.name, 'Check out · Inn');
+    assert.equal(plan('2026-01-03T09:00').tonight, undefined);
+    day.activities.push({ name: 'Lunch', startTime: '12:00 PM', cost: 1500, currency: 'JPY' });
+    assert.deepEqual(plan('2026-01-01T11:00').costs, { USD: 180, JPY: 1500 });
+    assert.equal(plan('2026-01-01T11:00').next.name, 'Lunch');
+    assert.equal(todayPlan({ days: [] }, {}, new Date()).next, undefined);
+});
+
+test('Bookings lists a mirrored flight once and edits and deletes a legacy day-only bus', async () => {
+    const { importTrip, updateTransportation, removeTransportation, fetchTrips } = store.getState();
+    await importTrip(fixture);
+    const [trip] = store.getState().trips;
+    const all = bookings(trip);
+    assert.equal(all.transport.length, 2);
+    const bus = all.transport.find(item => item.type === 'bus');
+    await updateTransportation(trip.id, { ...bus, airline: 'Express' });
+    assert.equal(bookings(store.getState().trips[0]).transport.length, 2);
+    await removeTransportation(trip.id, bus.id);
+    await fetchTrips();
+    assert.deepEqual(bookings(store.getState().trips[0]).transport.map(t => t.type), ['flight']);
+});
+
+test('multi-night import reconciles daily stay copies through edit, delete and reload', async () => {
+    const stay = { id: 'stay', name: 'Inn', checkInDate: '2026-01-01', checkOutDate: '2026-01-03',
+        checkInTime: '15:00', checkOutTime: '10:00', cost: 180 };
+    const { importTrip, updateAccommodation, removeAccommodation, fetchTrips } = store.getState();
+    await importTrip({ startDate: date, endDate: '2026-01-03T00:00', stays: [stay],
+        budget: { actualSpending: { accommodation: 180 } },
+        days: [{ date, accommodation: stay }, { date: '2026-01-02T00:00', accommodation: stay },
+            { date: '2026-01-03T00:00', accommodation: { name: 'Legacy hotel' } }] });
+    await fetchTrips();
+    const [trip] = store.getState().trips;
+    const [hotel] = bookings(trip).stays.filter(s => s.name === 'Inn');
+    assert.equal(bookings(trip).stays.length, 2);
+    assert.deepEqual(todayPlan(trip, trip.days[0], new Date(date)).costs, { USD: 180 });
+    await updateAccommodation(trip.id, { ...hotel, name: 'Updated' });
+    await fetchTrips();
+    assert.equal(store.getState().trips[0].days[1].accommodation.name, 'Updated');
+    await removeAccommodation(trip.id, hotel.id);
+    await fetchTrips();
+    const [saved] = store.getState().trips;
+    assert.deepEqual(bookings(saved).stays.map(s => s.name), ['Legacy hotel']);
+    assert.equal(saved.budget.actualSpending.accommodation, 0);
+});

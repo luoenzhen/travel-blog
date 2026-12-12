@@ -1,6 +1,7 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
+import { format, parseISO } from 'date-fns';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -28,8 +29,8 @@ const tripSchema = z.object({
         message: 'Valid end date is required',
     }),
 }).refine((data) => {
-    const start = new Date(data.startDate);
-    const end = new Date(data.endDate);
+    const start = parseISO(data.startDate);
+    const end = parseISO(data.endDate);
     return start && end && start <= end;
 }, {
     message: 'End date must be after start date',
@@ -49,28 +50,13 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
     const [loading, setLoading] = useState(false);
     const [isAiMode, setIsAiMode] = useState(false);
     const [aiPrompt, setAiPrompt] = useState('');
-    const [startDate, setStartDate] = useState(new Date().toISOString().split('T')[0]);
-    const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
-
-    const formatDate = (dateStr: string) => {
-        // Convert YYYY-MM-DD to dd-Mon-yyyy
-        if (!dateStr) return '';
-        const date = new Date(dateStr);
-        const day = String(date.getDate()).padStart(2, '0');
-        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const month = monthNames[date.getMonth()];
-        const year = date.getFullYear();
-        return `${day}-${month}-${year}`;
-    };
-
-    const startDateRef = useRef<HTMLInputElement>(null);
-    const endDateRef = useRef<HTMLInputElement>(null);
 
     const {
         register,
         handleSubmit,
         reset,
         setValue,
+        watch,
         formState: { errors },
     } = useForm<TripForm>({
         resolver: zodResolver(tripSchema),
@@ -78,8 +64,8 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
             title: '',
             destination: '',
             currency: 'CNY',
-            startDate: new Date().toISOString().split('T')[0],
-            endDate: new Date().toISOString().split('T')[0],
+            startDate: format(new Date(), 'yyyy-MM-dd'),
+            endDate: format(new Date(), 'yyyy-MM-dd'),
         },
     });
 
@@ -90,8 +76,8 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                 await updateTripDetails(tripToEdit.id, {
                     title: data.title,
                     destination: data.destination,
-                    startDate: Timestamp.fromDate(new Date(data.startDate)),
-                    endDate: Timestamp.fromDate(new Date(data.endDate)),
+                    startDate: Timestamp.fromDate(parseISO(data.startDate)),
+                    endDate: Timestamp.fromDate(parseISO(data.endDate)),
                     budget: {
                         ...tripToEdit.budget,
                         currency: data.currency
@@ -109,8 +95,8 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                     ...generatedTrip,
                     title: data.title || generatedTrip.title,
                     destination: data.destination || generatedTrip.destination,
-                    startDate: Timestamp.fromDate(new Date(data.startDate)),
-                    endDate: Timestamp.fromDate(new Date(data.endDate)),
+                    startDate: Timestamp.fromDate(parseISO(data.startDate)),
+                    endDate: Timestamp.fromDate(parseISO(data.endDate)),
                     budget: {
                         totalBudget: 0,
                         currency: data.currency,
@@ -122,8 +108,8 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                 await addTrip({
                     title: data.title,
                     destination: data.destination,
-                    startDate: Timestamp.fromDate(new Date(data.startDate)),
-                    endDate: Timestamp.fromDate(new Date(data.endDate)),
+                    startDate: Timestamp.fromDate(parseISO(data.startDate)),
+                    endDate: Timestamp.fromDate(parseISO(data.endDate)),
                     budget: {
                         totalBudget: 0,
                         currency: data.currency,
@@ -132,6 +118,7 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                     }
                 });
             }
+            localStorage.setItem('travel_blog_currency', data.currency);
             reset();
             onClose();
         } catch (error: unknown) {
@@ -149,11 +136,9 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                 const start = (tripToEdit.startDate as Timestamp | { toDate?: () => Date }).toDate ? (tripToEdit.startDate as Timestamp).toDate() : new Date(tripToEdit.startDate as unknown as string);
                 const end = (tripToEdit.endDate as Timestamp | { toDate?: () => Date }).toDate ? (tripToEdit.endDate as Timestamp).toDate() : new Date(tripToEdit.endDate as unknown as string);
 
-                const startStr = start.toISOString().split('T')[0];
-                const endStr = end.toISOString().split('T')[0];
+                const startStr = format(start, 'yyyy-MM-dd');
+                const endStr = format(end, 'yyyy-MM-dd');
 
-                setStartDate(startStr);
-                setEndDate(endStr);
 
                 reset({
                     title: tripToEdit.title,
@@ -163,13 +148,11 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                     endDate: endStr,
                 });
             } else {
-                const today = new Date().toISOString().split('T')[0];
-                setStartDate(today);
-                setEndDate(today);
+                const today = format(new Date(), 'yyyy-MM-dd');
                 reset({
                     title: '',
                     destination: '',
-                    currency: 'CNY',
+                    currency: localStorage.getItem('travel_blog_currency') || 'CNY',
                     startDate: today,
                     endDate: today,
                 });
@@ -282,57 +265,22 @@ export default function CreateTripModal({ isOpen, onClose, tripToEdit }: CreateT
                         </div>
                     )}
 
-                    <div className="grid grid-cols-2 gap-4">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                                Start Date
+                    <fieldset>
+                        <legend className="text-sm font-semibold mb-2">Travel dates</legend>
+                        <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="text-sm">From
+                                <input type="date" className="block w-full rounded-xl border dark:border-gray-700 bg-transparent p-3 mt-1" {...register('startDate', {
+                                    onChange: e => {
+                                        if (e.target.value > watch('endDate')) setValue('endDate', e.target.value, { shouldValidate: true });
+                                    }
+                                })} />
                             </label>
-                            <div className="relative group">
-                                <input
-                                    ref={startDateRef}
-                                    type="date"
-                                    value={startDate}
-                                    onChange={(e) => {
-                                        setStartDate(e.target.value);
-                                        setValue('startDate', e.target.value);
-                                    }}
-                                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                                />
-                                <div className="w-full px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 flex items-center justify-between group-hover:border-primary-500 transition-colors">
-                                    <span className="text-gray-900 dark:text-gray-100">{formatDate(startDate) || 'dd-Mon-yyyy'}</span>
-                                    <svg className="w-5 h-5 text-gray-400 group-hover:text-primary-500 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                    </svg>
-                                </div>
-                            </div>
-                            {errors.startDate && <p className="text-red-500 text-sm mt-1">{errors.startDate.message}</p>}
-                        </div>
-
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                                End Date
+                            <label className="text-sm">Until
+                                <input type="date" min={watch('startDate')} className="block w-full rounded-xl border dark:border-gray-700 bg-transparent p-3 mt-1" {...register('endDate')} />
                             </label>
-                            <div className="relative group">
-                                <input
-                                    ref={endDateRef}
-                                    type="date"
-                                    value={endDate}
-                                    onChange={(e) => {
-                                        setEndDate(e.target.value);
-                                        setValue('endDate', e.target.value);
-                                    }}
-                                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
-                                />
-                                <div className="w-full px-4 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 flex items-center justify-between group-hover:border-primary-500 transition-colors">
-                                    <span className="text-gray-900 dark:text-gray-100">{formatDate(endDate) || 'dd-Mon-yyyy'}</span>
-                                    <svg className="w-5 h-5 text-gray-400 group-hover:text-primary-500 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                    </svg>
-                                </div>
-                            </div>
-                            {errors.endDate && <p className="text-red-500 text-sm mt-1">{errors.endDate.message}</p>}
                         </div>
-                    </div>
+                        <p className="text-red-500 text-sm">{errors.startDate?.message || errors.endDate?.message}</p>
+                    </fieldset>
 
                     <div className="pt-4 flex gap-3">
                         <button

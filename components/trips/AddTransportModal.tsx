@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { format } from 'date-fns';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -78,10 +79,10 @@ export default function AddTransportModal({ isOpen, onClose, onSave, onDelete, d
             setTripType(formTripType);
             if (formTripType === 'return') {
                 if (!watch('returnDepartureDate')) {
-                    setValue('returnDepartureDate', formArrDate || formDepDate || new Date().toISOString().split('T')[0]);
+                    setValue('returnDepartureDate', formArrDate || formDepDate || format(new Date(), 'yyyy-MM-dd'));
                 }
                 if (!watch('returnArrivalDate')) {
-                    setValue('returnArrivalDate', formArrDate || formDepDate || new Date().toISOString().split('T')[0]);
+                    setValue('returnArrivalDate', formArrDate || formDepDate || format(new Date(), 'yyyy-MM-dd'));
                 }
             }
         }
@@ -118,18 +119,18 @@ export default function AddTransportModal({ isOpen, onClose, onSave, onDelete, d
                     flightNumber: initialData.flightNumber,
                     departureAirport: initialData.departureAirport,
                     departureAirportCode: initialData.departureAirportCode,
-                    departureDate: depDate.toISOString().split('T')[0],
+                    departureDate: format(depDate, 'yyyy-MM-dd'),
                     departureTime: depDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
                     arrivalAirport: initialData.arrivalAirport,
                     arrivalAirportCode: initialData.arrivalAirportCode,
-                    arrivalDate: arrDate.toISOString().split('T')[0],
+                    arrivalDate: format(arrDate, 'yyyy-MM-dd'),
                     arrivalTime: arrDate.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
                     cost: initialData.cost,
                     bookingReference: initialData.bookingReference,
                     tripType: 'oneway'
                 });
             } else {
-                const defDate = dayDateIso || new Date().toISOString().split('T')[0];
+                const defDate = dayDateIso || format(new Date(), 'yyyy-MM-dd');
                 reset({
                     type: 'flight',
                     departureDate: defDate,

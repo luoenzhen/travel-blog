@@ -69,12 +69,27 @@ const removeUndefined = (obj: any): any => {
 };
 
 // Older imports assigned different IDs to the trip and day copies of a booking.
-const migrateTransportationToDays = (trip: Trip): Trip => {
+const normalizeBookings = (trip: Trip): Trip => {
     const central = new Map((trip.transportation || []).map(t => [t.id, t]));
     const midnight = (value: Timestamp) =>
         (value instanceof Timestamp ? value.toDate() : new Date(value)).setHours(0, 0, 0, 0);
     const signature = (t: TransportationDetails) =>
         JSON.stringify(t, Object.keys(t).filter(key => key !== 'id').sort().concat('seconds', 'nanoseconds'));
+    const stays = new Map((trip.stays || []).map(stay => [stay.id, stay]));
+    const normalizeStay = (stay: AccommodationDetails) => {
+        const sameId = stays.get(stay.id);
+        if (sameId) return sameId;
+        if (!stay.checkInDate || !stay.checkOutDate) return stay;
+        const mirror = [...stays.values()].find(s =>
+            s.name === stay.name && s.address === stay.address &&
+            s.checkInDate === stay.checkInDate && s.checkOutDate === stay.checkOutDate &&
+            s.checkInTime === stay.checkInTime && s.checkOutTime === stay.checkOutTime &&
+            s.bookingConfirmation === stay.bookingConfirmation && s.currency === stay.currency && s.cost === stay.cost
+        );
+        if (mirror) return mirror;
+        stays.set(stay.id, stay);
+        return stay;
+    };
     const days = (trip.days || []).map(day => {
         const date = midnight(day.date);
         const matches = [...central.values()].filter(t => midnight(t.departureTime) === date);
@@ -89,15 +104,18 @@ const migrateTransportationToDays = (trip: Trip): Trip => {
                 items.set(item.id, item);
             }
         }
+        const accommodation = day.accommodation && normalizeStay(day.accommodation);
+        if (accommodation && day.accommodation) aliases.set(day.accommodation.id, accommodation.id);
         const customOrder = day.customOrder?.map(id => aliases.get(id) || id);
         return {
             ...day,
             tripId: trip.id,
             transportation: [...items.values()],
+            ...(accommodation && { accommodation }),
             ...(customOrder && { customOrder: [...new Set(customOrder)] })
         };
     });
-    return { ...trip, transportation: [...central.values()], days };
+    return { ...trip, transportation: [...central.values()], stays: [...stays.values()], days };
 };
 
 let syncingUser: string | undefined;
@@ -125,7 +143,7 @@ export const useTripStore = create<TripState>((set, get) => ({
                     const fetchedTrips = await getUserTrips();
                     console.log('[tripStore.fetchTrips] Fetched from Firestore:', fetchedTrips.length, 'trips');
                     // Apply migration to distribute trip-level transportation to days
-                    const migratedTrips = fetchedTrips.map(migrateTransportationToDays);
+                    const migratedTrips = fetchedTrips.map(normalizeBookings);
                     set({ trips: migratedTrips, loading: false });
                     console.log('[tripStore.fetchTrips] Set trips in store:', migratedTrips.length);
                     // Cache successful fetch for offline use
@@ -140,7 +158,7 @@ export const useTripStore = create<TripState>((set, get) => ({
 
                         if (cachedTrips && cachedTrips.length > 0) {
                             // Apply migration to distribute trip-level transportation to days
-                            const migratedTrips = cachedTrips.map(migrateTransportationToDays);
+                            const migratedTrips = cachedTrips.map(normalizeBookings);
                             set({
                                 trips: migratedTrips,
                                 loading: false,
@@ -163,7 +181,7 @@ export const useTripStore = create<TripState>((set, get) => ({
                     const cachedTrips = loadTripsFromLocalStorage(LOCAL_STORAGE_KEY);
                     if (cachedTrips && cachedTrips.length > 0) {
                         // Apply migration to distribute trip-level transportation to days
-                        const migratedTrips = cachedTrips.map(migrateTransportationToDays);
+                        const migratedTrips = cachedTrips.map(normalizeBookings);
                         set({ trips: migratedTrips, loading: false });
                     } else {
                         set({ trips: [], loading: false });
@@ -305,7 +323,7 @@ export const useTripStore = create<TripState>((set, get) => ({
             });
         }
 
-        const updatedTrip = migrateTransportationToDays({ ...trip, days });
+        const updatedTrip = normalizeBookings({ ...trip, days });
         const user = useAuthStore.getState().user;
 
         if (user) {
@@ -576,7 +594,9 @@ export const useTripStore = create<TripState>((set, get) => ({
         const updatedTransportation = (trip.transportation || []).map(f => f.id === transport.id ? transport : f);
 
         // Calculate Cost Difference
-        const oldTransport = (trip.transportation || []).find(f => f.id === transport.id);
+        const oldTransport = (trip.transportation || []).find(f => f.id === transport.id)
+            || trip.days.flatMap(day => day.transportation || []).find(f => f.id === transport.id);
+        if (!updatedTransportation.some(t => t.id === transport.id)) updatedTransportation.push(transport);
         const costDiff = (transport.cost || 0) - (oldTransport?.cost || 0);
 
         // 2. Update days - remove from old day and add to new day if date changed
@@ -816,7 +836,9 @@ export const useTripStore = create<TripState>((set, get) => ({
         const updatedStays = (trip.stays || []).map(s => s.id === accommodation.id ? accommodation : s);
 
         // Calculate Cost Difference for Budget
-        const oldStay = (trip.stays || []).find(s => s.id === accommodation.id);
+        const oldStay = (trip.stays || []).find(s => s.id === accommodation.id)
+            || trip.days.find(d => d.accommodation?.id === accommodation.id)?.accommodation;
+        if (!updatedStays.some(s => s.id === accommodation.id)) updatedStays.push(accommodation);
         const costDiff = (accommodation.cost || 0) - (oldStay?.cost || 0);
 
         // 2. Re-propagate to relevant days
@@ -913,7 +935,8 @@ export const useTripStore = create<TripState>((set, get) => ({
         const updatedStays = (trip.stays || []).filter(s => s.id !== accommodationId);
 
         // Calculate Cost to Remove for Budget
-        const stayToRemove = (trip.stays || []).find(s => s.id === accommodationId);
+        const stayToRemove = (trip.stays || []).find(s => s.id === accommodationId)
+            || trip.days.find(d => d.accommodation?.id === accommodationId)?.accommodation;
         const costToRemove = stayToRemove?.cost || 0;
 
         // 2. Clear from relevant days
@@ -988,7 +1011,7 @@ export const useTripStore = create<TripState>((set, get) => ({
         // Merge updates. Special handling might be needed for dates if they change significantly (re-init days?), 
         // but for now we just update top-level metadata.
         const merged = { ...trip, ...updates, updatedAt: Timestamp.now() };
-        const updatedTrip = updates.days ? migrateTransportationToDays(merged) : merged;
+        const updatedTrip = updates.days ? normalizeBookings(merged) : merged;
 
         // If dates changed, we might want to check days logic, but keeping it simple for now:
         // just update the trip metadata. The days array remains as is unless explicitly cleared.
@@ -1042,7 +1065,7 @@ export const useTripStore = create<TripState>((set, get) => ({
                 notes: loc?.notes || ''
             });
 
-            const importedTrip = migrateTransportationToDays({
+            const importedTrip = normalizeBookings({
                 // Whitelist fields to avoid 'Missing or insufficient permissions' from extra fields in JSON
                 id: newTripId,
                 userId: user ? user.id : 'guest',
@@ -1188,7 +1211,7 @@ export const useTripStore = create<TripState>((set, get) => ({
 
             if (user) {
                 const sanitizedTrip = removeUndefined(importedTrip);
-                const newTrip = migrateTransportationToDays(await createTrip(sanitizedTrip));
+                const newTrip = normalizeBookings(await createTrip(sanitizedTrip));
                 set((state) => {
                     const updatedTrips = [newTrip, ...state.trips];
                     // Cache for offline/refresh support even for logged-in users

@@ -4,6 +4,8 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTripStore } from '@/store/tripStore';
 import { useAuthStore } from '@/store/authStore';
+import { tripGroup } from '@/lib/tripView';
+import { Search } from 'lucide-react';
 import TripCard from '@/components/trips/TripCard';
 import CreateTripModal from '@/components/trips/CreateTripModal';
 import ConfirmationModal from '@/components/ui/ConfirmationModal';
@@ -15,16 +17,29 @@ export default function TripsPage() {
     const [tripToDelete, setTripToDelete] = useState<string | null>(null);
     const [isClient, setIsClient] = useState(false);
 
-    const { user } = useAuthStore();
+    const { user, loading: authLoading } = useAuthStore();
+    const [search, setSearch] = useState('');
+    const [filter, setFilter] = useState('All');
+    const [editing, setEditing] = useState('');
+    const [now, setNow] = useState(() => new Date());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(new Date()), 60000);
+        return () => clearInterval(timer);
+    }, []);
+    const groups = ['Travelling', 'Upcoming', 'Completed', 'Archived'];
+    const visible = trips.filter(trip =>
+        (filter === 'All' ? !trip.archived : tripGroup(trip, now) === filter) &&
+        (trip.title + ' ' + trip.destination).toLowerCase().includes(search.trim().toLowerCase())
+    );
 
     useEffect(() => {
         setIsClient(true);
-        if (isClient) {
+        if (isClient && !authLoading) {
             fetchTrips();
         }
-    }, [fetchTrips, isClient, user]);
+    }, [fetchTrips, isClient, user, authLoading]);
 
-    if (!isClient) return null; // Avoid hydration mismatch for local storage
+    if (!isClient || authLoading) return null; // Avoid hydration mismatch for local storage
 
     return (
         <div
@@ -32,10 +47,10 @@ export default function TripsPage() {
             style={{ paddingTop: 'calc(env(safe-area-inset-top) + 5.5rem)' }}
         >
             <div className="container mx-auto px-4 py-4 sm:py-8">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 mb-8 sm:mb-12">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
                     <div>
                         <h1 className="text-2xl sm:text-3xl font-display font-bold text-gray-900 dark:text-white">My Trips</h1>
-                        <p className="text-sm sm:text-base text-gray-500 dark:text-gray-400">Plan and manage adventures</p>
+                        <p className="text-sm sm:text-base text-gray-500 dark:text-gray-400">{user ? 'Your travel plans' : 'Guest mode · Saved on this device'}</p>
                     </div>
                     <div className="flex gap-2 sm:gap-4 w-full sm:w-auto">
                         <input
@@ -58,6 +73,10 @@ export default function TripsPage() {
 
                                     await importTrip(tripData);
                                     e.target.value = ''; // Reset input
+                                    const error = useTripStore.getState().error;
+                                    if (error) throw new Error(error);
+                                    setSearch('');
+                                    setFilter('All');
                                     alert('Trip imported successfully!');
                                 } catch (error: unknown) {
                                     console.error('Import error:', error);
@@ -115,25 +134,38 @@ export default function TripsPage() {
                         ))}
                     </div>
                 ) : trips.length > 0 ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 animate-slide-up">
-                        {trips.map((trip) => (
-                            <TripCard
-                                key={trip.id}
-                                trip={trip}
-                                onClick={() => router.push(`/trips/details?id=${trip.id}`)}
-                                onDelete={(e) => {
-                                    e.stopPropagation();
-                                    setTripToDelete(trip.id);
-                                }}
-                                onToggleLock={() => toggleTripLock(trip.id)}
-                            />
-                        ))}
+                    <div className="space-y-7">
+                        <div className="flex gap-2">
+                            <label className="flex items-center gap-2 px-3 rounded-xl border dark:border-gray-700 bg-white dark:bg-gray-800 flex-1 min-w-0">
+                                <Search size={18} className="text-gray-500 shrink-0" />
+                                <input type="search" aria-label="Search trips" placeholder="Trip or destination" className="w-full min-w-0 bg-transparent py-3" value={search} onChange={e => setSearch(e.target.value)} />
+                            </label>
+                            <select aria-label="Filter trips" className="rounded-xl border dark:border-gray-700 dark:bg-gray-800 px-2 text-sm" value={filter} onChange={e => setFilter(e.target.value)}>
+                                <option value="All">All trips</option>
+                                {groups.map(group => <option key={group}>{group}</option>)}
+                            </select>
+                        </div>
+                        {!visible.length && <p>No trips here. <button className="text-primary-600 underline" onClick={() => { setSearch(''); setFilter(filter === 'All' && trips.every(t => t.archived) ? 'Archived' : 'All'); }}>Change view</button></p>}
+                        {groups.map(group => {
+                            const items = visible.filter(t => tripGroup(t, now) === group)
+                                .sort((a,b) => (group === 'Upcoming' ? 1 : -1) * (a.startDate.toMillis() - b.startDate.toMillis()));
+                            return items.length > 0 && <section key={group}>
+                                <h2 className="mb-3 text-lg font-bold">{group} <span className="text-sm text-gray-500">{items.length}</span></h2>
+                                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
+                                    {items.map(trip => <TripCard key={trip.id} trip={trip} now={now}
+                                        onClick={() => router.push('/trips/details?id=' + encodeURIComponent(trip.id))}
+                                        onEdit={() => setEditing(trip.id)}
+                                        onDelete={() => setTripToDelete(trip.id)}
+                                        onToggleLock={() => toggleTripLock(trip.id)} />)}
+                                </div>
+                            </section>;
+                        })}
                     </div>
                 ) : (
                     <div className="bg-white dark:bg-gray-800 rounded-2xl p-12 text-center shadow-lg border border-gray-100 dark:border-gray-700 animate-fade-in">
                         <button
                             onClick={() => setIsModalOpen(true)}
-                            className="w-20 h-20 bg-primary-100 dark:bg-primary-900 rounded-full flex items-center justify-center mx-auto mb-4 hover:bg-primary-200 dark:hover:bg-primary-800 transition-colors cursor-pointer"
+                            aria-label="Create trip" className="w-20 h-20 bg-primary-100 dark:bg-primary-900 rounded-full flex items-center justify-center mx-auto mb-4 hover:bg-primary-200 dark:hover:bg-primary-800 transition-colors cursor-pointer"
                         >
                             <svg className="w-10 h-10 text-primary-600 dark:text-primary-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -152,6 +184,7 @@ export default function TripsPage() {
                     </div>
                 )}
 
+                {editing && <CreateTripModal isOpen tripToEdit={trips.find(t => t.id === editing)} onClose={() => setEditing('')} />}
                 <CreateTripModal
                     isOpen={isModalOpen}
                     onClose={() => setIsModalOpen(false)}
@@ -166,7 +199,7 @@ export default function TripsPage() {
                         }
                     }}
                     title="Delete Trip"
-                    message="Are you sure you want to delete this trip? This action cannot be undone and all associated data will be lost."
+                    message={'Delete “' + (trips.find(t => t.id === tripToDelete)?.title || 'this trip') + '” and its itinerary? This cannot be undone.'}
                     confirmText="Delete Trip"
                     isDangerous={true}
                 />

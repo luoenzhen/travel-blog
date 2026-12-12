@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect, useState, useMemo, useRef } from 'react';
-import Image from 'next/image';
+import { ArrowLeft, CalendarDays, Ellipsis, ListOrdered, Map as MapIcon, Tickets, Wallet, X } from 'lucide-react';
+import { bookings } from '@/lib/tripView';
+import Today from './Today';
 import { useParams, useRouter } from 'next/navigation';
 import { useTripStore } from '@/store/tripStore';
 import { useAuthStore } from '@/store/authStore';
-import { format, differenceInDays, addDays } from 'date-fns';
+import { format, isSameDay, differenceInDays, addDays } from 'date-fns';
 import { Timestamp } from 'firebase/firestore';
 import DayCard from '@/components/trips/DayCard';
 import AddActivityModal from '@/components/trips/AddActivityModal';
@@ -117,10 +119,16 @@ export default function TripDetailsPage() {
     const [focusedActivityId, setFocusedActivityId] = useState<string | null>(null);
     const [customMapLocation, setCustomMapLocation] = useState<{ lat: number; lng: number; name?: string; } | null>(null);
     const [lastGeneratedIds, setLastGeneratedIds] = useState<Record<string, string[]>>({});
-    const [showMap, setShowMap] = useState(false);
-    const [activeTab, setActiveTab] = useState<'itinerary' | 'transport' | 'stay' | 'map' | 'calendar'>('itinerary');
+    const [activeTab, setActiveTab] = useState<'itinerary' | 'bookings' | 'map' | 'calendar'>('itinerary');
     const [mapProvider, setMapProvider] = useState<MapProviderKey>('OSM');
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const showMap = activeTab === 'map';
+    const menu = useRef<HTMLDialogElement>(null);
+    const [now, setNow] = useState(() => new Date());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(new Date()), 60000);
+        return () => clearInterval(timer);
+    }, []);
     const isProgrammaticScroll = useRef(false);
     const itineraryContainerRef = useRef<HTMLDivElement>(null);
     const activeDayIdRef = useRef<string | null>(null);
@@ -280,13 +288,12 @@ export default function TripDetailsPage() {
 
     console.log('[TripDetails] Current tripId:', tripId);
 
-    // ... (processedDays memo remains the same) ...
     const processedDays = useMemo(() => {
         if (!activeTrip || !activeTrip.days) return [];
 
         // If no global stays AND no transportation, just return days as is (support legacy or empty)
         const hasStays = activeTrip.stays && activeTrip.stays.length > 0;
-        const hasTransportation = activeTrip.transportation && activeTrip.transportation.length > 0;
+        const hasTransportation = activeTrip.transportation?.length;
 
         if (!hasStays && !hasTransportation) return activeTrip.days;
 
@@ -316,7 +323,7 @@ export default function TripDetailsPage() {
                 if (!hasStays) return newDay;
 
                 // Reset accommodation fields (we re-calculate them from source of truth)
-                newDay.accommodation = undefined;
+                if (day.accommodation?.checkInDate && day.accommodation.checkOutDate) newDay.accommodation = undefined;
                 newDay.accommodationCheckout = undefined;
 
                 // Find matching stays for this day
@@ -327,7 +334,7 @@ export default function TripDetailsPage() {
 
                         if (checkInTime && checkOutTime) {
                             // 1. Staying (Inclusive Check-in, Exclusive Check-out)
-                            if (dayTime >= checkInTime && dayTime < checkOutTime) {
+                            if (!newDay.accommodation && dayTime >= checkInTime && dayTime < checkOutTime) {
                                 newDay.accommodation = stay;
                             }
 
@@ -492,7 +499,6 @@ export default function TripDetailsPage() {
     };
 
     const handleAddAccommodationClick = () => {
-        setActiveDayId(null); // Clear any specific day context for global add
         setEditingAccommodation(undefined); // Ensure we are in ADD mode
         setIsAccommodationModalOpen(true);
     };
@@ -846,55 +852,26 @@ export default function TripDetailsPage() {
 
         const date = day.date instanceof Timestamp ? day.date.toDate() : new Date(day.date);
         return format(date, 'MMM d');
-    };    // Scroll to today's card on initial load
+    };
+
+    function jumpToDay(id: string) {
+        setActiveDayId(id);
+        document.getElementById('day-' + id)?.scrollIntoView({ block: 'start' });
+    }
+
     useEffect(() => {
-        // Only run if not initializing, not loading, hasn't scrolled yet, and we have days
-        if (!isInitializing && !loading && !hasInitialScrolled && processedDays.length > 0) {
-            const now = new Date();
+        if (isInitializing || hasInitialScrolled || !processedDays.length) return;
+        const today = processedDays.find(day => isSameDay(day.date.toDate(), now));
+        setHasInitialScrolled(true);
+        setActiveDayId((today || processedDays[0]).id);
+        if (today && today !== processedDays[0]) jumpToDay(today.id);
+    }, [isInitializing, hasInitialScrolled, processedDays, now]);
 
-            const todayDay = processedDays.find(day => {
-                const date = day.date instanceof Timestamp ? day.date.toDate() : new Date(day.date);
-                const match = (
-                    date.getDate() === now.getDate() &&
-                    date.getMonth() === now.getMonth() &&
-                    date.getFullYear() === now.getFullYear()
-                );
-                return match;
-            });
-
-            if (todayDay) {
-                setHasInitialScrolled(true);
-
-                const performScroll = () => {
-                    const el = document.getElementById(`day-${todayDay.id}`);
-                    if (el) {
-                        const container = itineraryContainerRef.current;
-                        if (container && window.innerWidth >= 1024) { // Desktop
-                            isProgrammaticScroll.current = true;
-                            // Calculate relative position within container
-                            // Note: offsetTop is relative to offsetParent. If container is relative/absolute, this works.
-                            // Better: el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
-                            const relativeTop = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-                            container.scrollTo({ top: relativeTop - 20, behavior: 'smooth' }); // -20 padding
-                            setTimeout(() => { isProgrammaticScroll.current = false; }, 1000);
-                        } else {
-                            // Mobile / Window Scroll
-                            const rect = el.getBoundingClientRect();
-                            const offset = window.innerWidth < 640 ? 200 : 240;
-                            const top = window.pageYOffset + rect.top - offset;
-                            window.scrollTo({ top, behavior: 'smooth' });
-                        }
-                    }
-                };
-
-                // Multiple attempts as the page reaches its final layout
-                setTimeout(performScroll, 500);
-                setTimeout(performScroll, 1200);
-                setTimeout(performScroll, 2500);
-            }
-        }
-    }, [isInitializing, loading, hasInitialScrolled, processedDays]);
-
+    useEffect(() => {
+        const strip = document.getElementById('trip-dates');
+        const selected = strip?.querySelector<HTMLElement>('[aria-current="date"]');
+        if (strip && selected) strip.scrollLeft = selected.offsetLeft - (strip.clientWidth - selected.offsetWidth) / 2;
+    }, [activeDayId, activeTab]);
 
     // Intersection Observer for scroll-to-map sync
     useEffect(() => {
@@ -1008,14 +985,14 @@ export default function TripDetailsPage() {
             setCustomMapLocation(null);
 
             // Switch to map tab
-            setShowMap(true);
+
             setActiveTab('map');
             window.scrollTo({ top: 0, behavior: 'smooth' });
         } else {
             // Not a known ID, assume it's a raw location string (e.g. airport name)
             try {
                 // Show map immediately
-                setShowMap(true);
+
                 setActiveTab('map');
                 window.scrollTo({ top: 0, behavior: 'smooth' });
 
@@ -1081,187 +1058,53 @@ export default function TripDetailsPage() {
 
     const startDate = activeTrip.startDate instanceof Timestamp ? activeTrip.startDate.toDate() : new Date(activeTrip.startDate);
     const endDate = activeTrip.endDate instanceof Timestamp ? activeTrip.endDate.toDate() : new Date(activeTrip.endDate);
+    const { transport, stays } = bookings(activeTrip);
+    const today = processedDays.find(day => isSameDay(day.date.toDate(), now));
+    const selected = processedDays.find(day => day.id === activeDayId);
+    const bookingDate = format(selected?.date.toDate() || startDate, 'yyyy-MM-dd');
     const currencyCode = activeTrip.budget?.currency || 'CNY';
 
     return (
         <DndContext sensors={sensorsMagic} onDragEnd={handleDragEndMagic}>
             <div className="min-h-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 pb-20 lg:pb-0">
-                {/* Header */}
-                <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 sticky top-0 z-30 shadow-sm pt-safe">
-                    <div className="container mx-auto px-4 py-2 sm:py-4">
-                        {/* Top row: Navigation and Actions */}
-                        <div className="flex items-center justify-between mb-2 sm:mb-0">
-                            <div className="flex items-center gap-1">
-                                <button
-                                    onClick={() => router.push('/trips')}
-                                    className="p-1.5 -ml-1 text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center justify-center"
-                                    title="Back to trips"
-                                >
-                                    <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                                    </svg>
-                                </button>
-                            </div>
-
-                            <div className="flex items-center gap-1 sm:gap-3">
-                                <div className="hidden md:flex items-center gap-2 mr-2">
-                                    <button
-                                        onClick={() => updateWeather(tripId)}
-                                        className="flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-gray-600 hover:text-primary-600 bg-white dark:bg-gray-800 dark:text-gray-400 dark:hover:text-primary-400 transition-all rounded-lg border border-gray-200 dark:border-gray-700 shadow-sm"
-                                        title="Refresh weather data"
-                                    >
-                                        <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                        </svg>
-                                        <span>Weather</span>
-                                    </button>
-                                    <button
-                                        onClick={handleSyncLocations}
-                                        className="flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100 dark:bg-amber-900/20 dark:text-amber-400 rounded-lg border border-amber-100 dark:border-amber-800 transition-all shadow-sm"
-                                        title="Auto-fix missing map coordinates"
-                                    >
-                                        <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                                        </svg>
-                                        <span>Locations</span>
-                                    </button>
-                                </div>
-
-                                <DraggableMagicWand isGenerating={isMagicGenerating} />
-
-
-                                <button
-                                    onClick={() => {
-                                        if (activeTab === 'calendar') {
-                                            setActiveTab('itinerary');
-                                        } else {
-                                            setActiveTab('calendar');
-                                            setShowMap(false);
-                                        }
-                                    }}
-                                    className={`hidden sm:flex p-1.5 sm:p-2 rounded-lg border border-gray-100 dark:border-gray-700 transition-colors items-center gap-1.5 ${activeTab === 'calendar' ? 'bg-primary-50 text-primary-600 border-primary-100' : 'bg-white dark:bg-gray-800 text-gray-400 hover:text-gray-600'}`}
-                                    title="Calendar View"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                    </svg>
-                                    <span className="text-xs font-bold hidden sm:inline">Calendar</span>
-                                </button>
-
-                                <div className="flex items-center">
-                                    <button
-                                        onClick={() => {
-                                            const newShowMap = !showMap;
-                                            setShowMap(newShowMap);
-                                            if (newShowMap) setActiveTab('map');
-                                            else setActiveTab('itinerary');
-                                        }}
-                                        className={`p-1.5 sm:p-2 rounded-l-lg border border-r-0 border-gray-100 dark:border-gray-700 transition-colors flex items-center gap-1.5 ${showMap ? 'bg-primary-50 text-primary-600 border-primary-100' : 'bg-white dark:bg-gray-800 text-gray-400 hover:text-gray-600'}`}
-                                        title="Toggle Map View"
-                                    >
-                                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 6.75V15m6-6v8.25m.503 3.446 4.874-2.437c.381-.19.623-.579.623-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934c-.317.159-.69.159-1.006 0L9.503 3.254a1.125 1.125 0 0 0-1.006 0L3.623 5.754c-.38.19-.623.579-.623 1.006v11.182c0 .836.88 1.38 1.628 1.006l3.869-1.934c.317-.159.69-.159 1.006 0l4.994 2.497c.317.158.69.158 1.006 0Z" />
-                                        </svg>
-                                        <span className="text-xs font-bold hidden sm:inline">Map</span>
-                                    </button>
-                                    <select
-                                        value={mapProvider}
-                                        onChange={(e) => setMapProvider(e.target.value as MapProviderKey)}
-                                        className="text-[10px] sm:text-xs bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 h-[34px] sm:h-[40px] pl-1 pr-6 sm:px-2 rounded-r-lg text-gray-500 focus:outline-none focus:ring-1 focus:ring-primary-500 cursor-pointer appearance-none bg-[url('data:image/svg+xml;charset=US-ASCII,%3Csvg%20width%3D%2210%22%20height%3D%226%22%20viewBox%3D%220%200%2010%206%22%20fill%3D%22none%22%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3Cpath%20d%3D%22M1%201L5%205L9%201%22%20stroke%3D%22%239CA3AF%22%20stroke-width%3D%221.5%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%3C/svg%3E')] bg-[length:10px_6px] bg-[right_6px_center] bg-no-repeat"
-                                        title="Select Map Provider"
-                                    >
-                                        <option value="OSM">OSM</option>
-                                        <option value="AMAP">Amap</option>
-                                        <option value="TENCENT">Tencent</option>
-                                        <option value="BAIDU">Baidu</option>
-                                    </select>
-                                </div>
-
-                                {user ? (
-                                    <div className="flex items-center gap-2 px-2 py-1 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-100 dark:border-gray-700 transition-all">
-                                        <div className="flex flex-col items-end">
-                                            <span className="text-[10px] font-bold text-gray-900 dark:text-white truncate max-w-[80px]">
-                                                {user.displayName || 'Traveler'}
-                                            </span>
-                                            <div className="flex items-center gap-1">
-                                                <div className={`w-1.5 h-1.5 rounded-full ${loading ? 'bg-amber-500 animate-spin' : 'bg-green-500'}`} />
-                                                <span className="text-[8px] text-gray-500 dark:text-gray-400 uppercase tracking-wider font-bold">
-                                                    {loading ? 'Syncing' : 'Synced'}
-                                                </span>
-                                            </div>
-                                        </div>
-                                        <button
-                                            onClick={() => signOut()}
-                                            className="w-7 h-7 rounded-full border border-primary-500/20 p-0.5 hover:border-primary-500 transition-colors"
-                                            title="Sign Out"
-                                        >
-                                            {user.photoURL ? (
-                                                <Image src={user.photoURL} alt="P" width={28} height={28} className="w-full h-full rounded-full object-cover" />
-                                            ) : (
-                                                <div className="w-full h-full rounded-full bg-primary-100 dark:bg-primary-900/30 flex items-center justify-center text-primary-600 dark:text-primary-400 text-[10px] font-bold">
-                                                    {user.displayName?.[0] || 'U'}
-                                                </div>
-                                            )}
-                                        </button>
-                                    </div>
-                                ) : (
-                                    <button
-                                        onClick={() => router.push('/auth/login')}
-                                        className="flex items-center gap-1.5 px-2 py-1.5 sm:px-3 bg-primary-500 hover:bg-primary-600 text-white rounded-lg shadow-sm transition-all text-xs font-bold whitespace-nowrap"
-                                        title="Sign In to Sync"
-                                    >
-                                        <svg className="w-4 h-4 sm:w-3.5 sm:h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
-                                        </svg>
-                                        <span className="hidden sm:inline">Sync Cloud</span>
-                                    </button>
-                                )}
-
-                                <button
-                                    onClick={() => setIsEditTripModalOpen(true)}
-                                    className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                                    title="Edit Trip Details"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                                    </svg>
-                                </button>
-
-                                <button
-                                    onClick={async () => {
-                                        const shareData = {
-                                            title: `Trip to ${activeTrip.destination}`,
-                                            text: `Check out my trip plan for ${activeTrip.destination}!`,
-                                            url: window.location.href
-                                        };
-
-                                        if (navigator.share) {
-                                            try {
-                                                await navigator.share(shareData);
-                                            } catch (err) {
-                                                console.error('Error sharing:', err);
-                                            }
-                                        } else {
-                                            try {
-                                                await navigator.clipboard.writeText(window.location.href);
-                                                alert('Link copied to clipboard!');
-                                            } catch (err) {
-                                                console.error('Failed to copy link:', err);
-                                                alert('Failed to copy link. Please copy the URL manually.');
-                                            }
-                                        }
-                                    }}
-                                    className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                                    title="Share trip"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
-                                    </svg>
-                                </button>
-
-                                <button
-                                    onClick={async () => {
+                <header className="sticky top-0 z-30 bg-white dark:bg-gray-800 border-b dark:border-gray-700 pt-safe">
+                    <div className="container mx-auto flex items-center gap-2 px-3 py-2">
+                        <button aria-label="Back to trips" className="p-3" onClick={() => router.push('/trips')}><ArrowLeft size={20} /></button>
+                        <div className="flex-1 min-w-0">
+                            <h1 className="font-bold text-lg truncate">{showMap && mapOverlayInfo ? mapOverlayInfo.title : activeTrip.title}</h1>
+                            <p className="truncate text-xs text-gray-500 dark:text-gray-300">{activeTrip.destination} · {format(startDate, 'd MMM')}{!isSameDay(startDate, endDate) && ' – ' + format(endDate, 'd MMM yyyy')}</p>
+                        </div>
+                        {activeTab === 'itinerary' && <DraggableMagicWand isGenerating={isMagicGenerating} />}
+                        <button className="hidden lg:flex gap-2 items-center p-3" onClick={() => setActiveTab(showMap ? 'itinerary' : 'map')}><MapIcon size={18} />{showMap ? 'Bookings' : 'Map'}</button>
+                        <button className="hidden lg:flex gap-2 items-center p-3" onClick={() => setIsBudgetModalOpen(true)}><Wallet size={18} />Budget</button>
+                        {showMap && <select aria-label="Map provider" value={mapProvider} onChange={e => setMapProvider(e.target.value)} className="p-2 text-sm bg-transparent dark:bg-gray-800">
+                            <option value="OSM">OSM</option><option value="AMAP">Amap</option><option value="TENCENT">Tencent</option><option value="BAIDU">Baidu</option>
+                        </select>}
+                        {(activeTab === 'itinerary' || activeTab === 'calendar') &&
+                            <button aria-label={activeTab === 'calendar' ? 'Show itinerary' : 'Show calendar'} className="flex items-center gap-2 p-3" onClick={() => setActiveTab(activeTab === 'calendar' ? 'itinerary' : 'calendar')}>
+                                {activeTab === 'calendar' ? <ListOrdered size={20} /> : <CalendarDays size={20} />}
+                                <span className="hidden sm:inline">{activeTab === 'calendar' ? 'Itinerary' : 'Calendar'}</span>
+                            </button>}
+                        <button className="hidden lg:flex p-3 gap-2" onClick={() => menu.current?.showModal()}><Ellipsis />More</button>
+                    </div>
+                    {activeTab === 'itinerary' && <div id="trip-dates" className="relative flex overflow-x-auto gap-2 px-4 pb-2 container mx-auto">
+                        {processedDays.map(day => <button key={day.id} aria-current={activeDayId === day.id ? 'date' : undefined}
+                            onClick={() => jumpToDay(day.id)}
+                            className={`shrink-0 min-h-11 rounded-xl px-4 py-2 text-sm font-semibold ${activeDayId === day.id ? 'bg-sky-700 text-white' : 'bg-gray-100 dark:bg-gray-700'}`}>
+                            {today?.id === day.id ? 'Today' : format(day.date.toDate(), 'EEE d MMM')}
+                        </button>)}
+                </div>}
+                </header>
+                <dialog ref={menu} aria-label="Trip options" className="m-auto w-[min(92vw,400px)] rounded-2xl p-5 dark:bg-gray-800 dark:text-white backdrop:bg-black/50">
+                    <div className="flex items-center justify-between"><strong>Trip options</strong><button className="p-3" aria-label="Close" onClick={() => menu.current?.close()}><X size={20}/></button></div>
+                    <p className="text-sm text-gray-500 dark:text-gray-300 mb-3">{user ? user.displayName || 'Signed in' : 'Guest mode · Saved on this device'}</p>
+                    <div className="grid [&>button]:text-left [&>button]:p-3 [&>button]:rounded-lg [&>button:hover]:bg-sky-100 dark:[&>button:hover]:bg-gray-700"
+                        onClick={() => menu.current?.close()}>
+                        <button onClick={() => setIsEditTripModalOpen(true)}>Edit trip</button>
+                        <button onClick={() => updateWeather(tripId)}>Refresh weather</button>
+                        <button onClick={handleSyncLocations}>Update map locations</button>
+                        <button onClick={() => setIsCalendarExportModalOpen(true)}>Export to calendar</button>
+                        <button onClick={async () => {
                                         try {
                                             const tripToExport = JSON.parse(JSON.stringify(activeTrip));
                                             const serialize = (obj: unknown): void => {
@@ -1326,124 +1169,33 @@ export default function TripDetailsPage() {
                                             const errorMessage = err instanceof Error ? err.message : 'Unknown error during export';
                                             alert('Error creating export file: ' + errorMessage);
                                         }
-                                    }}
-                                    className="p-1.5 sm:p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                                    title="Export Trip"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                    </svg>
-                                </button>
+                                    }}>Export trip file</button>
+                        <button onClick={async () => {
+                                        const shareData = {
+                                            title: `Trip to ${activeTrip.destination}`,
+                                            text: `Check out my trip plan for ${activeTrip.destination}!`,
+                                            url: window.location.href
+                                        };
 
-                                {/* Calendar Export Button */}
-                                <button
-                                    onClick={() => setIsCalendarExportModalOpen(true)}
-                                    className="p-1.5 sm:p-2 text-gray-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
-                                    title="Export to Calendar"
-                                >
-                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                    </svg>
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* Lower row: Info and Magic Wand */}
-                        <div className="flex flex-col mt-4 gap-1">
-                            {mapOverlayInfo ? (
-                                /* State 1: Item Selected */
-                                <div className="animate-slide-up flex flex-col gap-0.5">
-                                    <h1 className="text-xl sm:text-2xl font-display font-bold text-primary-600 dark:text-primary-400 leading-tight">
-                                        {mapOverlayInfo.subtitle}
-                                    </h1>
-                                    <div className="text-base sm:text-lg font-medium text-gray-700 dark:text-gray-300">
-                                        {mapOverlayInfo.fullDate || mapOverlayInfo.title}
-                                    </div>
-                                    <div className="flex items-center gap-2 text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-1">
-                                        <div className="flex items-center gap-1">
-                                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                                            </svg>
-                                            <span className="truncate max-w-[150px]">{activeTrip.destination}</span>
-                                        </div>
-                                        <span>•</span>
-                                        <div className="flex items-center gap-1">
-                                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                            </svg>
-                                            <span>{format(startDate, 'MMM d')} - {format(endDate, 'MMM d, yyyy')}</span>
-                                        </div>
-                                        {/* Utility Buttons */}
-                                        <div className="flex items-center gap-1 ml-auto sm:ml-2">
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); updateWeather(tripId); }}
-                                                className="p-1 text-gray-400 hover:text-primary-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                                                title="Weather"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                                </svg>
-                                            </button>
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); handleSyncLocations(); }}
-                                                className="p-1 text-amber-600 hover:text-amber-700 rounded hover:bg-amber-50 dark:hover:bg-amber-900/20"
-                                                title="Sync Locations"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            ) : (
-                                /* State 2: Default Trip Info */
-                                <div className="flex flex-col gap-1">
-                                    <h1 className="text-xl sm:text-2xl font-display font-bold text-gray-900 dark:text-white leading-tight">
-                                        {activeTrip.title}
-                                    </h1>
-                                    <div className="flex flex-wrap items-center gap-3 text-xs sm:text-sm text-gray-500 dark:text-gray-400 mt-1">
-                                        <div className="flex items-center gap-1">
-                                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                                            </svg>
-                                            <span className="font-medium text-gray-700 dark:text-gray-300">{activeTrip.destination}</span>
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                                            </svg>
-                                            <span>{format(startDate, 'MMM d')} - {format(endDate, 'MMM d, yyyy')}</span>
-                                        </div>
-                                        {/* Utility Buttons */}
-                                        <div className="flex items-center gap-1 ml-auto sm:ml-2">
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); updateWeather(tripId); }}
-                                                className="p-1 text-gray-400 hover:text-primary-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700"
-                                                title="Weather"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                                </svg>
-                                            </button>
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); handleSyncLocations(); }}
-                                                className="p-1 text-amber-600 hover:text-amber-700 rounded hover:bg-amber-50 dark:hover:bg-amber-900/20"
-                                                title="Sync Locations"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
+                                        if (navigator.share) {
+                                            try {
+                                                await navigator.share(shareData);
+                                            } catch (err) {
+                                                console.error('Error sharing:', err);
+                                            }
+                                        } else {
+                                            try {
+                                                await navigator.clipboard.writeText(window.location.href);
+                                                alert('Link copied to clipboard!');
+                                            } catch (err) {
+                                                console.error('Failed to copy link:', err);
+                                                alert('Failed to copy link. Please copy the URL manually.');
+                                            }
+                                        }
+                                    }}>Share private link (owner only)</button>
+                        {user ? <button onClick={() => signOut()}>Sign out</button> : <button onClick={() => router.push('/auth/login')}>Sign in to sync</button>}
                     </div>
-                </div>
+                </dialog>
 
                 {(errorMessage || useTripStore.getState().error) && (
                     <div className="container mx-auto px-4 mt-4 animate-slide-up">
@@ -1503,20 +1255,18 @@ export default function TripDetailsPage() {
                         </TripCalendar>
                     </div>
                 )}
-                <div id="itinerary-content" className={`container mx-auto transition-all duration-500 ${activeTab === 'calendar' ? 'hidden' : ''} ${activeTab === 'map' ? 'p-0 max-w-none' : 'px-2 sm:px-4 py-4 sm:py-8'} ${(showMap || activeTab === 'map') ? 'max-w-none lg:px-8' : ''}`}>
-                    <div className={`flex flex-col lg:flex-row ${activeTab === 'map' ? 'gap-0' : 'gap-6 sm:gap-8'} lg:h-[calc(100vh-220px)] lg:overflow-hidden`}>
+                <div id="itinerary-content" className={`container mx-auto transition-all duration-500 ${activeTab === 'calendar' ? 'hidden' : ''} ${activeTab === 'map' ? 'p-0 max-w-none' : 'px-2 sm:px-4 py-4 sm:py-8'} ${showMap ? 'max-w-none lg:px-8' : ''}`}>
+                    <div className={`flex flex-col lg:flex-row ${activeTab === 'map' ? 'gap-0' : 'gap-6 sm:gap-8'} lg:h-[calc(100dvh-190px)] lg:overflow-hidden`}>
                         {/* Left: Day List */}
-                        <div ref={itineraryContainerRef} className={`flex-1 space-y-4 sm:space-y-6 transition-all duration-500 ${activeTab !== 'itinerary' ? 'hidden lg:block' : 'block'} ${showMap ? 'lg:w-[55%] xl:w-[60%]' : 'w-full'} lg:overflow-y-auto lg:h-full lg:pr-2 scrollbar-thin snap-y snap-mandatory`}>
-                            <div className="flex items-center justify-between px-1 sm:px-0 gap-2">
-                                <h2 className="text-lg sm:text-2xl font-bold text-gray-900 dark:text-white">Itinerary</h2>
-
-                            </div>
+                        <div ref={itineraryContainerRef} className={`flex-1 space-y-4 sm:space-y-6 transition-all duration-500 ${activeTab !== 'itinerary' ? 'hidden lg:block' : 'block'} ${showMap ? 'lg:w-[55%] xl:w-[60%]' : 'w-full'} lg:overflow-y-auto lg:h-full lg:pr-2 scrollbar-thin`}>
+                            <h2 className="sr-only">Itinerary</h2>
 
                             <div className="space-y-6 sm:space-y-10">
                                 {processedDays && processedDays.length > 0 ? (
                                     processedDays.map((day) => (
                                         <DroppableDay key={day.id} dayId={day.id}>
-                                            <div id={`day-${day.id}`} className="snap-start scroll-mt-48 sm:scroll-mt-56">
+                                            <div id={`day-${day.id}`} className="scroll-mt-36 lg:scroll-mt-2">
+                                                {today?.id === day.id && <div className="mb-4"><Today trip={activeTrip} day={day} now={now} /></div>}
                                                 <DayCard
                                                     day={day}
                                                     onAddActivity={() => handleAddActivityClick(day.id)}
@@ -1552,18 +1302,19 @@ export default function TripDetailsPage() {
                             {showMap ? (
                                 <TripMap
                                     activities={activeTrip.days.flatMap(d => (d.activities || []).map(a => ({ ...a, dayId: d.id })))}
-                                    accommodations={activeTrip.days.flatMap(d => d.accommodation ? [{ ...d.accommodation, dayId: d.id }] : [])}
+                                    accommodations={processedDays.flatMap(d => d.accommodation ? [{ ...d.accommodation, dayId: d.id }] : [])}
                                     activeDayId={activeDayId}
                                     focusedId={focusedActivityId}
                                     customLocation={customMapLocation}
                                     onMarkerClick={handleMarkerClick}
                                     provider={mapProvider}
-                                    className="h-[100vh] lg:h-full w-full lg:rounded-xl overflow-hidden border-0 lg:border lg:border-gray-100 lg:dark:border-gray-700 lg:shadow-inner"
+                                    className="isolate h-[calc(100dvh-150px)] lg:h-full w-full lg:rounded-xl overflow-hidden border-0 lg:border lg:border-gray-100 lg:dark:border-gray-700 lg:shadow-inner"
                                 />
                             ) : (
-                                <div className="space-y-6 overflow-y-auto h-full pr-2">
+                                <div className="space-y-5 overflow-y-auto h-full lg:pr-2">
+                                    <div><h2 className="text-xl font-bold">Bookings</h2><p className="text-sm text-gray-500 dark:text-gray-300">Changes here also update your itinerary.</p></div>
                                     {/* Transportation Sidebar */}
-                                    <div id="sidebar-transportation" className={`bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700 ${activeTab === 'stay' ? 'hidden lg:block' : 'block'}`}>
+                                    <div id="sidebar-transportation" className={`bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700`}>
                                         <div className="flex justify-between items-center mb-4">
                                             <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
                                                 <svg className="w-5 h-5 text-blue-500 fill-current" viewBox="0 0 24 24">
@@ -1573,13 +1324,15 @@ export default function TripDetailsPage() {
                                             </h3>
                                             <button onClick={handleAddTransportClick} className="text-primary-600 hover:text-primary-700 text-sm font-semibold">+ Add</button>
                                         </div>
-                                        {activeTrip.transportation && activeTrip.transportation.length > 0 ? (
+                                        {transport.length > 0 ? (
                                             <div className="space-y-3">
-                                                {activeTrip.transportation.map((transport, idx) => (
-                                                    <div key={transport.id || idx} onClick={() => handleEditTransportClick(transport)} className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl border border-gray-100 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                                                {transport.map((transport, idx) => (
+                                                    <div key={transport.id || idx} className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl border border-gray-100 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
                                                         <div className="flex justify-between items-center gap-2">
-                                                            <div className="font-semibold text-sm text-gray-900 dark:text-gray-100 truncate flex-1">{transport.airline} {transport.flightNumber}</div>
-                                                            <div className="text-xs font-mono text-gray-400 whitespace-nowrap flex-shrink-0">{transport.departureAirportCode} → {transport.arrivalAirportCode}</div>
+                                                            <button onClick={() => handleEditTransportClick(transport)} className="text-left py-1 font-semibold text-sm text-gray-900 dark:text-gray-100 truncate flex-1">{transport.airline || transport.type} {transport.flightNumber}
+                                                                <p className="text-sm text-gray-500">{format(transport.departureTime.toDate(), 'EEE d MMM · HH:mm')}</p>
+                                                            </button>
+                                                            <div className="text-xs font-mono text-gray-500 max-w-[45%] break-words">{transport.departureAirportCode || transport.departureAirport} → {transport.arrivalAirportCode || transport.arrivalAirport}</div>
                                                             <button
                                                                 type="button"
                                                                 onClick={(e) => {
@@ -1588,7 +1341,7 @@ export default function TripDetailsPage() {
                                                                         handleDeleteTransport(transport.id);
                                                                     }
                                                                 }}
-                                                                className="p-1 text-gray-400 hover:text-red-500 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors flex-shrink-0"
+                                                                className="p-3 text-gray-500 hover:text-red-500 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors flex-shrink-0"
                                                                 title="Delete transport"
                                                             >
                                                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1605,7 +1358,7 @@ export default function TripDetailsPage() {
                                     </div>
 
                                     {/* Stays Sidebar */}
-                                    <div id="sidebar-stays" className={`bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700 ${activeTab === 'transport' ? 'hidden lg:block' : 'block'}`}>
+                                    <div id="sidebar-stays" className={`bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700`}>
                                         <div className="flex justify-between items-center mb-4">
                                             <h3 className="font-bold text-gray-900 dark:text-white flex items-center gap-2">
                                                 <svg className="w-5 h-5 text-purple-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1615,13 +1368,13 @@ export default function TripDetailsPage() {
                                             </h3>
                                             <button onClick={handleAddAccommodationClick} className="text-primary-600 hover:text-primary-700 text-sm font-semibold">+ Add Stay</button>
                                         </div>
-                                        {activeTrip.stays && activeTrip.stays.length > 0 ? (
+                                        {stays.length > 0 ? (
                                             <div className="space-y-4">
-                                                {activeTrip.stays.map((stay, idx) => (
-                                                    <div key={stay.id || idx} onClick={() => handleEditAccommodationClick(stay)} className="p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl border border-gray-100 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                                                {stays.map((stay, idx) => (
+                                                    <button type="button" key={stay.id || idx} onClick={() => handleEditAccommodationClick(stay)} className="w-full text-left p-3 bg-gray-50 dark:bg-gray-700/50 rounded-xl border border-gray-100 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
                                                         <div className="font-semibold text-sm text-gray-900 dark:text-gray-100">{stay.name}</div>
                                                         <div className="text-xs text-gray-500">{stay.checkInDate} - {stay.checkOutDate}</div>
-                                                    </div>
+                                                    </button>
                                                 ))}
                                             </div>
                                         ) : (
@@ -1633,7 +1386,7 @@ export default function TripDetailsPage() {
                                     <div className="bg-white dark:bg-gray-800 rounded-2xl p-6 shadow-sm border border-gray-100 dark:border-gray-700">
                                         <h3 className="font-bold text-gray-900 dark:text-white mb-4">Summary</h3>
                                         <div className="space-y-3 text-sm">
-                                            <div className="flex justify-between"><span className="text-gray-500">Duration</span><span className="font-medium">{activeTrip.days?.length} Days</span></div>
+                                            <div className="flex justify-between"><span className="text-gray-500">Duration</span><span className="font-medium">{activeTrip.days?.length} {activeTrip.days?.length === 1 ? 'day' : 'days'}</span></div>
                                             <div className="flex justify-between"><span className="text-gray-500">Activities</span><span className="font-medium">{activeTrip.days?.reduce((acc, day) => acc + (day.activities?.length || 0), 0)}</span></div>
                                             <div onClick={() => setIsBudgetModalOpen(true)} className="pt-4 border-t border-gray-100 dark:border-gray-700 flex justify-between items-center text-primary-600 font-medium cursor-pointer hover:underline">
                                                 <span>View Budget</span>
@@ -1647,69 +1400,30 @@ export default function TripDetailsPage() {
                     </div>
                 </div>
 
-                {/* Bottom Mobile Navigation */}
-                <div className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/80 dark:bg-gray-900/80 backdrop-blur-lg border-t border-gray-100 dark:border-gray-800 pb-safe">
-                    <div className="flex justify-around items-center h-16 px-4">
-                        <button
-                            onClick={() => {
-                                setShowMap(false);
-                                setActiveTab('itinerary');
-                                window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }}
-                            className={`flex flex-col items-center gap-1 ${activeTab === 'itinerary' ? 'text-primary-600' : 'text-gray-400'}`}
-                        >
-                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                            <span className="text-[10px] font-bold">Itinerary</span>
+                <nav aria-label="Trip views" className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white dark:bg-gray-900 border-t dark:border-gray-700 pb-safe grid grid-cols-5">
+                    {([
+                        ['itinerary', 'Itinerary', ListOrdered],
+                        ['map', 'Map', MapIcon],
+                        ['bookings', 'Bookings', Tickets],
+                        ['budget', 'Budget', Wallet],
+                        ['more', 'More', Ellipsis]
+                    ] as const).map(([key, label, Icon]) => (
+                        <button key={key} onClick={() => {
+                            if (key === 'more') return menu.current?.showModal();
+                            if (key === 'budget') return setIsBudgetModalOpen(true);
+                            setActiveTab(key);
+                            window.scrollTo(0, 0);
+                        }} aria-current={activeTab === key ? 'page' : undefined}
+                            className={`flex flex-col items-center py-3 gap-1 text-xs font-semibold ${activeTab === key ? 'text-sky-700 dark:text-sky-300' : 'text-gray-600 dark:text-gray-300'}`}>
+                            <Icon size={21} />{label}
                         </button>
-                        <button
-                            onClick={() => {
-                                setShowMap(false);
-                                setActiveTab('transport');
-                            }}
-                            className={`flex flex-col items-center gap-1 ${activeTab === 'transport' ? 'text-primary-600' : 'text-gray-400'}`}
-                        >
-                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>
-                            <span className="text-[10px] font-bold">Transport</span>
-                        </button>
-                        <button
-                            onClick={() => {
-                                setShowMap(false);
-                                setActiveTab('stay');
-                            }}
-                            className={`flex flex-col items-center gap-1 ${activeTab === 'stay' ? 'text-primary-600' : 'text-gray-400'}`}
-                        >
-                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>
-                            <span className="text-[10px] font-bold">Stay</span>
-                        </button>
-                        <button
-                            onClick={() => {
-                                setShowMap(false);
-                                setActiveTab('calendar');
-                            }}
-                            className={`flex flex-col items-center gap-1 ${activeTab === 'calendar' ? 'text-primary-600' : 'text-gray-400'}`}
-                        >
-                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
-                            <span className="text-[10px] font-bold">Calendar</span>
-                        </button>
-                        <button
-                            onClick={() => {
-                                setShowMap(true);
-                                setActiveTab('map');
-                            }}
-                            className={`flex flex-col items-center gap-1 ${activeTab === 'map' ? 'text-primary-600' : 'text-gray-400'}`}
-                        >
-                            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 6.75V15m6-6v8.25m.503 3.446 4.874-2.437c.381-.19.623-.579.623-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934c-.317.159-.69.159-1.006 0L9.503 3.254a1.125 1.125 0 0 0-1.006 0L3.623 5.754c-.38.19-.623.579-.623 1.006v11.182c0 .836.88 1.38 1.628 1.006l3.869-1.934c.317-.159.69-.159 1.006 0l4.994 2.497c.317.158.69.158 1.006 0Z" />
-                            </svg>
-                            <span className="text-[10px] font-bold">Map</span>
-                        </button>
-                    </div>
-                </div>
+                    ))}
+                </nav>
 
                 {/* Modals */}
                 <AddActivityModal isOpen={isActivityModalOpen} onClose={() => setIsActivityModalOpen(false)} onSave={handleSaveActivity} onDelete={handleDeleteActivity} dayDate={activeDayId ? getDayDateString(activeDayId) : ''} currencyCode={currencyCode} editingActivity={editingActivity} />
-                <AddTransportModal isOpen={isTransportModalOpen} onClose={() => setIsTransportModalOpen(false)} onSave={handleSaveTransport} onDelete={handleDeleteTransport} dayDateIso={startDate.toISOString().split('T')[0]} currencyCode={currencyCode} initialData={editingTransport} />
-                <AddAccommodationModal isOpen={isAccommodationModalOpen} onClose={() => setIsAccommodationModalOpen(false)} onSave={handleSaveAccommodation} onDelete={handleDeleteAccommodation} dayDate="Trip Duration" dayDateIso={startDate.toISOString().split('T')[0]} currencyCode={currencyCode} initialData={editingAccommodation} />
+                <AddTransportModal isOpen={isTransportModalOpen} onClose={() => setIsTransportModalOpen(false)} onSave={handleSaveTransport} onDelete={handleDeleteTransport} dayDateIso={bookingDate} currencyCode={currencyCode} initialData={editingTransport} />
+                <AddAccommodationModal isOpen={isAccommodationModalOpen} onClose={() => setIsAccommodationModalOpen(false)} onSave={handleSaveAccommodation} onDelete={handleDeleteAccommodation} dayDate="Trip Duration" dayDateIso={bookingDate} currencyCode={currencyCode} initialData={editingAccommodation} />
                 {activeTrip && <CreateTripModal isOpen={isEditTripModalOpen} onClose={() => setIsEditTripModalOpen(false)} tripToEdit={activeTrip} />}
                 {activeTrip && <BudgetModal isOpen={isBudgetModalOpen} onClose={() => setIsBudgetModalOpen(false)} trip={activeTrip} onSave={handleSaveBudget} />}
                 <AddPhotoModal isOpen={isPhotoModalOpen} onClose={() => setIsPhotoModalOpen(false)} onSave={handleSavePhoto} dayDate={activeDayId ? getDayDateString(activeDayId) : ''} dayId={activeDayId || ''} />

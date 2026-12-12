@@ -67,7 +67,7 @@ function SortableItem({ id, children, disabled }: { id: string; children: React.
                 <div
                     {...attributes}
                     {...listeners}
-                    className="mt-4 p-2 cursor-grab active:cursor-grabbing text-gray-400 hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400 transition-colors rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700/50 flex-shrink-0 touch-none select-none"
+                    className="mt-4 relative bg-white dark:bg-gray-800 p-2 cursor-grab active:cursor-grabbing text-gray-400 hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400 transition-colors rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700/50 flex-shrink-0 touch-none select-none"
                     title="Drag to reorder"
                     style={{
                         touchAction: 'none',
@@ -87,7 +87,7 @@ function SortableItem({ id, children, disabled }: { id: string; children: React.
             <div 
                 {...attributes}
                 {...(!disabled ? listeners : {})}
-                className={`flex-1 transition-all duration-200 ${isDragging ? 'scale-[1.02] shadow-xl ring-2 ring-primary-500/20' : ''} ${!disabled ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                className={`min-w-0 flex-1 transition-all duration-200 ${isDragging ? 'scale-[1.02] shadow-xl ring-2 ring-primary-500/20' : ''} ${!disabled ? 'cursor-grab active:cursor-grabbing' : ''}`}
                 style={{
                     // Prevent text selection during drag
                     userSelect: isDragging ? 'none' : 'auto',
@@ -201,7 +201,7 @@ export default function DayCard({
         return '00:00';
     };
 
-    const isCheckInDay = currentDay.accommodation && currentDay.accommodation.checkInDate === dateObj.toISOString().split('T')[0];
+    const isCheckInDay = currentDay.accommodation && currentDay.accommodation.checkInDate === format(dateObj, 'yyyy-MM-dd');
 
     const rawItems = [
         ...(currentDay.transportation || []).map(f => ({ ...f, _type: 'transportation', _uniqueId: f.id, _sortTime: to24h(f.departureTime) } as TimelineItem)),
@@ -373,7 +373,7 @@ export default function DayCard({
                 </span>
                 <div className="flex flex-col text-left">
                     <span className="text-sm font-bold text-gray-900 dark:text-gray-100">{temp}°C</span>
-                    <span className="text-[10px] text-gray-500 dark:text-gray-400 capitalize truncate max-w-[60px] leading-tight">{condition}</span>
+                    <span className="text-xs text-gray-600 dark:text-gray-300 capitalize leading-tight">{condition}</span>
                 </div>
             </div>
         );
@@ -448,7 +448,7 @@ export default function DayCard({
 
             <div className="relative z-10">
                 <div
-                    className="flex justify-between items-start mb-4 sm:mb-6 cursor-pointer group"
+                    className="flex flex-wrap gap-2 justify-between items-start mb-4 sm:mb-6 cursor-pointer group"
                     onClick={() => onDayClick?.()}
                 >
                     <div className="relative text-left group-hover:opacity-80 transition-opacity flex flex-col gap-0.5">
@@ -463,16 +463,16 @@ export default function DayCard({
                             )}
                         </div>
                         <p className={`font-medium transition-colors duration-500 ${hoveredImage ? 'text-white/80' : 'text-gray-500 dark:text-gray-400'}`}>
-                            {format(dateObj, 'EEEE, MMM d')}
+                            {format(dateObj, 'EEE d MMM')}
                         </p>
                     </div>
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center justify-between gap-2 grow sm:grow-0">
                         {renderWeather()}
                         <div className="flex gap-2">
 
                             <button
                                 onClick={onAddActivity}
-                                className="p-2 bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/50 transition-colors"
+                                className="p-3 bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-400 rounded-lg hover:bg-primary-100 dark:hover:bg-primary-900/50 transition-colors"
                                 title="Add Activity"
                             >
                                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -481,7 +481,7 @@ export default function DayCard({
                             </button>
                             <button
                                 onClick={onAddPhoto}
-                                className="p-2 bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 rounded-lg hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors"
+                                className="p-3 bg-sky-50 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 rounded-lg hover:bg-sky-100 dark:hover:bg-sky-900/50 transition-colors"
                                 title="Add Photo"
                             >
                                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -522,7 +522,8 @@ export default function DayCard({
 
                 {renderWeatherInsight()}
 
-                <div className="space-y-2 sm:space-y-4">
+                <div className="space-y-4 relative">
+                    {timelineItems.length > 1 && <div aria-hidden className="absolute left-[17px] top-6 bottom-8 border-l-2 border-sky-200 dark:border-sky-800" />}
                     {timelineItems.length > 0 ? (
                         <DndContext
                             sensors={sensors}
@@ -581,7 +582,7 @@ export default function DayCard({
 
                                                     <div className={`relative z-10 ${(item as Activity).imageUrl ? 'p-3 text-white' : ''}`}>
                                                         <div className="flex justify-between items-start mb-0.5 sm:mb-1">
-                                                            <div className="flex items-center gap-2">
+                                                            <div className="flex flex-wrap items-center gap-2 min-w-0">
                                                                 <span className={`text-xs sm:text-sm font-bold flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-all ${item.isLocked
                                                                     ? 'text-gray-900 dark:text-white bg-gray-100 dark:bg-gray-800 border border-gray-200 dark:border-gray-700'
                                                                     : (item as Activity).imageUrl
@@ -597,7 +598,7 @@ export default function DayCard({
                                                                     <svg className="w-3 h-3 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                                                                     </svg>
-                                                                    <span>{to24h((item as Activity).startTime)} - {to24h((item as Activity).endTime)}</span>
+                                                                    <span>{item.startTime ? to24h(item.startTime) + (item.endTime ? ' – ' + to24h(item.endTime) : '') : 'Time to be decided'}</span>
                                                                 </div>
                                                             </div>
                                                             <button

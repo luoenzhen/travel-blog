@@ -1,112 +1,71 @@
 'use client';
 
-import { Trip } from '@/types';
-import { format, differenceInDays } from 'date-fns';
-import { Timestamp } from 'firebase/firestore';
-import { TravelBlogLogo } from '@/components/ui/TravelBlogLogo';
-
-import { MouseEvent } from 'react';
+import Image from 'next/image';
+import { format, differenceInCalendarDays } from 'date-fns';
+import { Ellipsis, Lock, MapPin, Mountain } from 'lucide-react';
+import type { Trip } from '@/types';
+import { useTripStore } from '@/store/tripStore';
 
 interface TripCardProps {
     trip: Trip;
+    now: Date;
     onClick: () => void;
-    onToggleLock?: (e: MouseEvent) => void;
-    onDelete?: (e: MouseEvent) => void;
+    onEdit: () => void;
+    onDelete: () => void;
+    onToggleLock: () => void;
 }
 
-export default function TripCard({ trip, onClick, onToggleLock, onDelete }: TripCardProps) {
-    // Helper to convert Timestamp or date string to Date object
-    const getDate = (date: Timestamp | string | Date) => {
-        if (date instanceof Timestamp) return date.toDate();
-        return new Date(date);
-    };
-
-    const startDate = getDate(trip.startDate);
-    const endDate = getDate(trip.endDate);
-    const duration = differenceInDays(endDate, startDate) + 1;
+export default function TripCard({ trip, now, onClick, onEdit, onDelete, onToggleLock }: TripCardProps) {
+    const start = trip.startDate.toDate();
+    const end = trip.endDate.toDate();
+    const days = differenceInCalendarDays(end, start) + 1;
+    const until = differenceInCalendarDays(start, now);
+    const cover = trip.coverPhoto || trip.days?.flatMap(d => d.photos || []).find(p => p.type === 'image')?.url
+        || trip.days?.flatMap(d => d.activities || []).find(a => a.imageUrl)?.imageUrl;
+    const spent = Object.values(trip.budget?.actualSpending || {}).reduce((sum, amount) => sum + amount, 0);
+    const limit = trip.budget?.totalBudget;
+    const update = useTripStore(state => state.updateTripDetails);
 
     return (
-        <div
-            onClick={onClick}
-            className="group relative card card-rounded-2xl card-p-lg card-border card-elevated card-interactive card-hover-scale"
-        >
-            <div className="absolute bottom-4 right-4 flex gap-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity z-10">
-                <button
-                    type="button"
-                    onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        onToggleLock?.(e);
-                    }}
-                    className={`min-w-[44px] min-h-[44px] p-3 rounded-lg transition-colors [touch-action:manipulation] ${trip.isLocked
-                        ? 'text-primary-600 bg-primary-50 dark:bg-primary-900/20 active:bg-primary-100 dark:active:bg-primary-900/30'
-                        : 'text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 active:bg-gray-200 dark:active:bg-gray-600'
-                        }`}
-                    title={trip.isLocked ? "Unlock trip" : "Lock trip"}
-                >
-                    {trip.isLocked ? (
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                        </svg>
-                    ) : (
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
-                        </svg>
-                    )}
-                </button>
-
-                {!trip.isLocked && (
-                    <button
-                        type="button"
-                        onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            onDelete?.(e);
-                        }}
-                        className="min-w-[44px] min-h-[44px] p-3 text-gray-400 hover:text-red-600 dark:text-gray-500 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 active:bg-red-100 dark:active:bg-red-900/30 rounded-lg transition-colors [touch-action:manipulation]"
-                        title="Delete trip"
-                    >
-                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                        </svg>
-                    </button>
-                )}
-            </div>
-
-            <div className="flex justify-between items-start mb-4">
-                <div className="w-12 h-12 bg-primary-100 dark:bg-primary-900 rounded-xl flex items-center justify-center text-primary-600 dark:text-primary-400 group-hover:bg-primary-500 group-hover:text-white transition-colors">
-                    <TravelBlogLogo className="w-6 h-6" />
+        <article className="relative rounded-2xl shadow-sm bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:shadow-md transition-shadow">
+            <button className="w-full text-left rounded-2xl overflow-hidden block" onClick={onClick}>
+                <div className="relative h-36 bg-gradient-to-br from-sky-600 via-cyan-700 to-teal-900 text-white">
+                    {cover ? <Image src={cover} fill unoptimized alt="" className="object-cover" />
+                        : <Mountain size={148} strokeWidth={1} className="absolute right-5 top-4 opacity-20" />}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/70 to-transparent flex flex-col justify-end items-start p-4">
+                        <span className="absolute top-3 left-3 bg-white text-slate-900 rounded-full text-xs font-semibold px-3 py-1.5">
+                            {until > 0 ? (until === 1 ? 'Tomorrow' : 'In ' + until + ' days') : until + days > 0 ? 'Day ' + (1 - until) + ' of ' + days : days === 1 ? '1 day' : days + ' days'}
+                        </span>
+                        <span className="font-bold text-xl line-clamp-1">{trip.title}</span>
+                        <span className="flex items-center gap-1 text-sm"><MapPin size={14} />{trip.destination}</span>
+                    </div>
                 </div>
-                <div className="text-xs font-medium px-2 py-1 bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 rounded-lg">
-                    {duration} Days
+                <div className="p-4 text-sm">
+                    <div className="flex justify-between items-center font-medium">
+                        {days === 1 ? format(start, 'd MMM yyyy') : format(start, 'd MMM') + ' – ' + format(end, 'd MMM yyyy')}
+                        {trip.isLocked && <Lock size={16} aria-label="Locked" />}
+                    </div>
+                    {limit > 0 && <div className="mt-3 text-xs">
+                        {trip.budget.currency} {spent.toLocaleString()} of {limit.toLocaleString()} spent
+                        <div className="mt-2 h-1.5 bg-gray-200 dark:bg-gray-700 rounded-full">
+                            <div className={spent > limit ? 'bg-orange-500 h-full rounded-full' : 'bg-teal-500 h-full rounded-full'} style={{ width: Math.min(100, spent / limit * 100) + '%' }} />
+                        </div>
+                    </div>}
                 </div>
-            </div>
-
-            <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-1 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors line-clamp-1 pr-16">
-                {trip.title}
-            </h3>
-
-            <div className="flex items-center text-gray-500 dark:text-gray-400 text-sm mb-4">
-                <svg className="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-                <span className="line-clamp-1">{trip.destination}</span>
-            </div>
-
-            <div className="pt-4 border-t border-gray-100 dark:border-gray-700 flex items-center justify-between text-sm">
-                <span className="text-gray-600 dark:text-gray-300 font-medium">
-                    {format(startDate, 'MMM d')} - {format(endDate, 'MMM d, yyyy')}
-                </span>
-                {trip.isLocked && (
-                    <span className="text-xs text-gray-400 flex items-center gap-1">
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                        </svg>
-                        Locked
-                    </span>
-                )}
-            </div>
-        </div>
+            </button>
+            <details className="absolute top-2 right-2 z-10" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+                onKeyDown={e => { if (e.key === 'Escape') e.currentTarget.open = false; }}>
+                <summary aria-label={'Actions for ' + trip.title} className="list-none cursor-pointer bg-black/50 text-white p-3 rounded-full"><Ellipsis size={20} /></summary>
+                <div className="absolute top-12 right-0 w-44 rounded-xl bg-white dark:bg-gray-900 shadow-xl border dark:border-gray-700 p-1 grid [&>button]:p-3 [&>button]:text-left [&>button:hover]:bg-sky-100 dark:[&>button:hover]:bg-gray-700"
+                    onClick={e => e.currentTarget.closest('details')?.removeAttribute('open')}>
+                    {!trip.isLocked && <button onClick={onEdit}>Edit trip</button>}
+                    <button onClick={onToggleLock}>{trip.isLocked ? 'Unlock' : 'Lock'}</button>
+                    {!trip.isLocked && <>
+                        <button onClick={() => update(trip.id, { archived: !trip.archived }).catch(() => alert('Could not update this trip.'))}>{trip.archived ? 'Restore' : 'Archive'}</button>
+                        <button className="text-red-600" onClick={onDelete}>Delete trip</button>
+                    </>}
+                </div>
+            </details>
+        </article>
     );
 }
