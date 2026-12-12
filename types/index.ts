@@ -130,6 +130,7 @@ export interface Comment {
 
 // Trip Types
 export interface Trip {
+    guestTripId?: string;
     id: string;
     userId: string;
 

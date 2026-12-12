@@ -13,7 +13,7 @@ export default function Header() {
     const { syncGuestTrips, loading: tripsLoading } = useTripStore();
     const pathname = usePathname();
     const [scrolled, setScrolled] = useState(false);
-    const [isSyncing, setIsSyncing] = useState(false);
+
 
     useEffect(() => {
         const handleScroll = () => setScrolled(window.scrollY > 20);
@@ -23,18 +23,12 @@ export default function Header() {
 
     // Automatic sync when user is detected
     useEffect(() => {
-        const checkAndSync = async () => {
-            if (user && !isSyncing) {
-                const guestTrips = localStorage.getItem('travel_blog_guest_trips');
-                if (guestTrips && JSON.parse(guestTrips).length > 0) {
-                    setIsSyncing(true);
-                    await syncGuestTrips();
-                    setIsSyncing(false);
-                }
-            }
-        };
-        checkAndSync();
-    }, [user, syncGuestTrips, isSyncing]);
+        if (!user) return;
+        const sync = () => void syncGuestTrips();
+        sync();
+        window.addEventListener('online', sync);
+        return () => window.removeEventListener('online', sync);
+    }, [user, syncGuestTrips]);
 
     // Hide header on splash screen and auth pages
     const isSplash = pathname === '/';
@@ -67,9 +61,9 @@ export default function Header() {
                                     {user.displayName || 'Traveler'}
                                 </span>
                                 <div className="flex items-center gap-1">
-                                    <div className={`w-1.5 h-1.5 rounded-full ${isSyncing || tripsLoading ? 'bg-amber-500 animate-spin' : 'bg-green-500'}`} />
+                                    <div className={`w-1.5 h-1.5 rounded-full ${tripsLoading ? 'bg-amber-500 animate-spin' : 'bg-green-500'}`} />
                                     <span className="text-[10px] text-gray-500 dark:text-gray-400 uppercase tracking-wider font-bold">
-                                        {isSyncing || tripsLoading ? 'Syncing...' : 'Synced'}
+                                        {tripsLoading ? 'Syncing...' : 'Synced'}
                                     </span>
                                 </div>
                             </div>

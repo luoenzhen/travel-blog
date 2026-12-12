@@ -133,16 +133,10 @@ export default function DayCard({
     onDayClick
 }: DayCardProps) {
     const updateDayOrder = useTripStore(state => state.updateDayOrder);
-    // Get the latest day data from the store to ensure we have the most up-to-date customOrder
-    const latestDay = useTripStore(state => {
-        const trip = state.trips.find(t => t.id === day.tripId);
-        return trip?.days?.find(d => d.id === day.id) || day;
-    });
     const [hoveredImage, setHoveredImage] = useState<string | null>(null);
     const [isInsightDismissed, setIsInsightDismissed] = useState(false);
 
-    // Use latestDay instead of day to get the most recent data
-    const currentDay = latestDay;
+    const currentDay = day;
     
     const dateObj = (currentDay.date as Timestamp | { toDate?: () => Date }).toDate
         ? (currentDay.date as Timestamp).toDate()

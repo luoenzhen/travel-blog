@@ -68,40 +68,39 @@ const removeUndefined = (obj: any): any => {
     return newObj;
 };
 
-// Helper to migrate trip-level transportation to day-level (backward compatibility)
+// Older imports assigned different IDs to the trip and day copies of a booking.
 const migrateTransportationToDays = (trip: Trip): Trip => {
-    // If trip has transportation items but days don't have them, distribute them
-    if (trip.transportation && trip.transportation.length > 0) {
-        const updatedDays = trip.days.map(day => {
-            const dayDate = day.date instanceof Timestamp ? day.date.toDate() : new Date(day.date);
-            dayDate.setHours(0, 0, 0, 0);
-
-            // Find all transportation items for this day
-            const dayTransportation = trip.transportation?.filter(transport => {
-                const departureDate = transport.departureTime instanceof Timestamp 
-                    ? transport.departureTime.toDate() 
-                    : new Date(transport.departureTime);
-                departureDate.setHours(0, 0, 0, 0);
-                return departureDate.getTime() === dayDate.getTime();
-            }) || [];
-
-            // Merge with existing day transportation, avoiding duplicates
-            const existingIds = new Set((day.transportation || []).map(t => t.id));
-            const newTransportation = dayTransportation.filter(t => !existingIds.has(t.id));
-
-            return {
-                ...day,
-                transportation: [...(day.transportation || []), ...newTransportation]
-            };
-        });
-
+    const central = new Map((trip.transportation || []).map(t => [t.id, t]));
+    const midnight = (value: Timestamp) =>
+        (value instanceof Timestamp ? value.toDate() : new Date(value)).setHours(0, 0, 0, 0);
+    const signature = (t: TransportationDetails) =>
+        JSON.stringify(t, Object.keys(t).filter(key => key !== 'id').sort().concat('seconds', 'nanoseconds'));
+    const days = (trip.days || []).map(day => {
+        const date = midnight(day.date);
+        const matches = [...central.values()].filter(t => midnight(t.departureTime) === date);
+        const aliases = new Map<string, string>();
+        const items = new Map(matches.map(t => [t.id, t]));
+        for (const item of day.transportation || []) {
+            if (central.has(item.id)) continue;
+            const mirror = matches.find(t => signature(t) === signature(item));
+            if (mirror) {
+                aliases.set(item.id, mirror.id);
+            } else {
+                items.set(item.id, item);
+            }
+        }
+        const customOrder = day.customOrder?.map(id => aliases.get(id) || id);
         return {
-            ...trip,
-            days: updatedDays
+            ...day,
+            tripId: trip.id,
+            transportation: [...items.values()],
+            ...(customOrder && { customOrder: [...new Set(customOrder)] })
         };
-    }
-    return trip;
+    });
+    return { ...trip, transportation: [...central.values()], days };
 };
+
+let syncingUser: string | undefined;
 
 // Helper to save to local storage (serialization lives in lib/tripCache)
 const saveToLocalStorage = (trips: Trip[], key: string = LOCAL_STORAGE_KEY) => {
@@ -254,19 +253,10 @@ export const useTripStore = create<TripState>((set, get) => ({
         const user = useAuthStore.getState().user;
 
         try {
-            if (user) {
-                await deleteTrip(tripId);
-                set((state) => ({
-                    trips: state.trips.filter((t) => t.id !== tripId),
-                    loading: false,
-                }));
-            } else {
-                if (typeof window !== 'undefined') {
-                    const updatedTrips = get().trips.filter(t => t.id !== tripId);
-                    saveToLocalStorage(updatedTrips);
-                    set({ trips: updatedTrips, loading: false });
-                }
-            }
+            if (user) await deleteTrip(tripId);
+            const trips = get().trips.filter(t => t.id !== tripId);
+            saveToLocalStorage(trips, user ? getUserCacheKey(user.id) : LOCAL_STORAGE_KEY);
+            set({ trips, loading: false, activeTrip: get().activeTrip?.id === tripId ? null : get().activeTrip });
         } catch (error: any) {
             set({ error: error.message, loading: false });
         }
@@ -315,11 +305,11 @@ export const useTripStore = create<TripState>((set, get) => ({
             });
         }
 
-        const updatedTrip = { ...trip, days };
+        const updatedTrip = migrateTransportationToDays({ ...trip, days });
         const user = useAuthStore.getState().user;
 
         if (user) {
-            await updateTrip(trip.id, { days });
+            await updateTrip(trip.id, { days: updatedTrip.days });
         } else {
             const updatedTrips = get().trips.map(t => t.id === tripId ? updatedTrip : t);
             saveToLocalStorage(updatedTrips);
@@ -716,30 +706,20 @@ export const useTripStore = create<TripState>((set, get) => ({
             updatedAt: Timestamp.now()
         };
 
-        // Update state immediately (optimistic)
+        const user = useAuthStore.getState().user;
+        if (user) {
+            await updateTrip(trip.id, {
+                transportation: updatedTransportation,
+                days: updatedDays,
+                budget: updatedTrip.budget
+            });
+        }
+        const trips = get().trips.map(t => t.id === tripId ? updatedTrip : t);
+        saveToLocalStorage(trips, user ? getUserCacheKey(user.id) : LOCAL_STORAGE_KEY);
         set(state => ({
-            trips: state.trips.map(t => t.id === tripId ? updatedTrip : t),
+            trips,
             activeTrip: state.activeTrip?.id === tripId ? updatedTrip : state.activeTrip
         }));
-
-        const user = useAuthStore.getState().user;
-        const updatedTrips = get().trips.map(t => t.id === tripId ? updatedTrip : t);
-        if (user) {
-            if (typeof window !== 'undefined') {
-                saveToLocalStorage(updatedTrips, getUserCacheKey(user.id));
-            }
-            try {
-                await updateTrip(trip.id, {
-                    transportation: updatedTransportation,
-                    days: updatedDays,
-                    budget: updatedTrip.budget
-                });
-            } catch (error) {
-                console.warn('Failed to update trip in Firestore (offline mode?):', error);
-            }
-        } else {
-            saveToLocalStorage(updatedTrips);
-        }
     },
 
     addAccommodation: async (tripId, accommodation) => {
@@ -1007,7 +987,8 @@ export const useTripStore = create<TripState>((set, get) => ({
 
         // Merge updates. Special handling might be needed for dates if they change significantly (re-init days?), 
         // but for now we just update top-level metadata.
-        const updatedTrip = { ...trip, ...updates, updatedAt: Timestamp.now() };
+        const merged = { ...trip, ...updates, updatedAt: Timestamp.now() };
+        const updatedTrip = updates.days ? migrateTransportationToDays(merged) : merged;
 
         // If dates changed, we might want to check days logic, but keeping it simple for now:
         // just update the trip metadata. The days array remains as is unless explicitly cleared.
@@ -1015,7 +996,7 @@ export const useTripStore = create<TripState>((set, get) => ({
         const user = useAuthStore.getState().user;
 
         if (user) {
-            await updateTrip(tripId, updates);
+            await updateTrip(tripId, updates.days ? { ...updates, days: updatedTrip.days } : updates);
         } else {
             const updatedTrips = get().trips.map(t => t.id === tripId ? updatedTrip : t);
             saveToLocalStorage(updatedTrips);
@@ -1040,6 +1021,7 @@ export const useTripStore = create<TripState>((set, get) => ({
             const toTimestamp = (dateStr: string | any) => {
                 if (!dateStr) return now;
                 if (dateStr instanceof Timestamp) return dateStr;
+                if (typeof dateStr.seconds === 'number') return new Timestamp(dateStr.seconds, dateStr.nanoseconds || 0);
                 try {
                     return Timestamp.fromDate(new Date(dateStr));
                 } catch (e) {
@@ -1060,7 +1042,7 @@ export const useTripStore = create<TripState>((set, get) => ({
                 notes: loc?.notes || ''
             });
 
-            const importedTrip: Trip = {
+            const importedTrip = migrateTransportationToDays({
                 // Whitelist fields to avoid 'Missing or insufficient permissions' from extra fields in JSON
                 id: newTripId,
                 userId: user ? user.id : 'guest',
@@ -1202,11 +1184,11 @@ export const useTripStore = create<TripState>((set, get) => ({
                     dining: [], // Reset dining for simplicity or strict map if needed
                     photos: []
                 }))
-            };
+            });
 
             if (user) {
                 const sanitizedTrip = removeUndefined(importedTrip);
-                const newTrip = await createTrip(sanitizedTrip);
+                const newTrip = migrateTransportationToDays(await createTrip(sanitizedTrip));
                 set((state) => {
                     const updatedTrips = [newTrip, ...state.trips];
                     // Cache for offline/refresh support even for logged-in users
@@ -1358,6 +1340,7 @@ export const useTripStore = create<TripState>((set, get) => ({
 
             const weatherData = await fetchWeatherForDestination(trip.destination, dates);
 
+            if (get().trips.find(t => t.id === tripId) !== trip) return;
             const updatedDays = (trip.days || []).map(day => {
                 const date = (day.date as any)?.toDate ? (day.date as any).toDate() :
                     (day.date as any)?.seconds ? new Date((day.date as any).seconds * 1000) :
@@ -1378,87 +1361,26 @@ export const useTripStore = create<TripState>((set, get) => ({
 
     syncGuestTrips: async () => {
         const user = useAuthStore.getState().user;
-        if (!user) return;
-
-        const guestTrips = loadTripsFromLocalStorage(LOCAL_STORAGE_KEY);
-        if (!guestTrips || guestTrips.length === 0) return;
-
+        if (!user || syncingUser) return;
+        syncingUser = user.id;
         try {
+            const guestTrips = loadTripsFromLocalStorage(LOCAL_STORAGE_KEY);
+            if (!guestTrips?.length) return;
             set({ loading: true });
-
-            // First, try to fetch existing trips from Firestore
-            // If offline or connection fails, we'll create all trips without checking for duplicates
-            let existingTrips: Trip[] = [];
-            try {
-                existingTrips = await getUserTrips();
-            } catch (fetchError: any) {
-                console.warn('Could not fetch existing trips (possibly offline). Will create all guest trips:', fetchError.message);
-                // Continue with empty existingTrips array - will create all trips
-            }
-
-
+            // An incomplete offline cache cannot establish that a trip is missing.
+            const existingTrips = await getUserTrips(true);
             let syncedTripIds: string[] = [];
             let failedTrips: any[] = [];
 
             for (const trip of guestTrips) {
+                if (useAuthStore.getState().user?.id !== user.id) return;
                 try {
-                    // Remove ID so Firebase generates a new one
-                    const { id, ...tripData } = trip;
-
-                    // loadTripsFromLocalStorage() already normalizes dates to Timestamp
-                    const startDate = trip.startDate instanceof Timestamp ? trip.startDate : Timestamp.fromDate(new Date(trip.startDate as any));
-                    const endDate = trip.endDate instanceof Timestamp ? trip.endDate : Timestamp.fromDate(new Date(trip.endDate as any));
-
-                    // Check if a similar trip already exists in Firestore
-                    // Match by title, destination, and date range
-                    const existingTrip = existingTrips.find(existing => {
-                        const existingStart = existing.startDate instanceof Timestamp ? existing.startDate : Timestamp.fromDate(new Date(existing.startDate as any));
-                        const existingEnd = existing.endDate instanceof Timestamp ? existing.endDate : Timestamp.fromDate(new Date(existing.endDate as any));
-
-                        return existing.title === trip.title &&
-                            existing.destination === trip.destination &&
-                            existingStart.toMillis() === startDate.toMillis() &&
-                            existingEnd.toMillis() === endDate.toMillis();
-                    });
-
-                    if (existingTrip) {
-                        // Trip already exists - merge data if guest version has more details
-                        console.log(`Trip "${trip.title}" already exists in Firestore. Merging data...`);
-
-                        // Only update if guest trip has more days/activities/data
-                        const guestHasMoreData = (trip.days?.length || 0) > (existingTrip.days?.length || 0) ||
-                            (trip.transportation?.length || 0) > (existingTrip.transportation?.length || 0) ||
-                            (trip.stays?.length || 0) > (existingTrip.stays?.length || 0);
-
-                        if (guestHasMoreData) {
-                            const formattedTrip = {
-                                ...tripData,
-                                startDate,
-                                endDate,
-                                transportation: trip.transportation || [],
-                                days: trip.days || []
-                            };
-
-                            await updateTrip(existingTrip.id, formattedTrip);
-                            console.log(`Updated existing trip "${trip.title}" with guest data.`);
-                        } else {
-                            console.log(`Keeping existing Firestore version of "${trip.title}" (has equal or more data).`);
-                        }
-                        syncedTripIds.push(id);
-                    } else {
-                        // Trip doesn't exist - create new one
-                        const formattedTrip = {
-                            ...tripData,
-                            startDate,
-                            endDate,
-                            transportation: trip.transportation || [],
-                            days: trip.days || []
-                        };
-
-                        await createTrip(formattedTrip);
-                        console.log(`Created new trip "${trip.title}" in Firestore.`);
-                        syncedTripIds.push(id);
+                    // A retry must not overwrite another itinerary with matching dates and title.
+                    if (!existingTrips.some(existing => existing.guestTripId === trip.id)) {
+                        const created = await createTrip(removeUndefined({ ...trip, guestTripId: trip.id }));
+                        existingTrips.push(created);
                     }
+                    syncedTripIds.push(trip.id);
                 } catch (tripError: any) {
                     console.error(`Failed to sync trip "${trip.title}":`, tripError.message);
                     failedTrips.push(trip);
@@ -1486,6 +1408,8 @@ export const useTripStore = create<TripState>((set, get) => ({
         } catch (error: any) {
             console.error('Failed to sync trips:', error);
             set({ error: error.message, loading: false });
+        } finally {
+            syncingUser = undefined;
         }
     },
 

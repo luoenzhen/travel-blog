@@ -93,27 +93,12 @@ function DroppableDay({ children, dayId }: { children: React.ReactNode; dayId: s
 export default function TripDetailsPage() {
     const params = useParams();
     const router = useRouter();
-    const { getTrip, activeTrip, initializeDays, addActivity, addAccommodation, loading, updateTripDetails, updateWeather, syncGuestTrips } = useTripStore();
+    const { getTrip, activeTrip, initializeDays, addActivity, addAccommodation, loading, updateTripDetails, updateWeather } = useTripStore();
     const { user, signOut, loading: authLoading } = useAuthStore();
     const [isInitializing, setIsInitializing] = useState(true);
-    const [isSyncing, setIsSyncing] = useState(false);
     const [searchFailed, setSearchFailed] = useState(false);
     const [hasInitialScrolled, setHasInitialScrolled] = useState(false);
 
-    // Sync guest trips when user is detected
-    useEffect(() => {
-        const checkAndSync = async () => {
-            if (user && !isSyncing) {
-                const guestTrips = localStorage.getItem('travel_blog_guest_trips');
-                if (guestTrips && JSON.parse(guestTrips).length > 0) {
-                    setIsSyncing(true);
-                    await syncGuestTrips();
-                    setIsSyncing(false);
-                }
-            }
-        };
-        checkAndSync();
-    }, [user, syncGuestTrips, isSyncing]);
 
     // ... (modal states remain the same) ...
     const [isActivityModalOpen, setIsActivityModalOpen] = useState(false);
@@ -303,12 +288,6 @@ export default function TripDetailsPage() {
         const hasStays = activeTrip.stays && activeTrip.stays.length > 0;
         const hasTransportation = activeTrip.transportation && activeTrip.transportation.length > 0;
 
-        console.log('[processedDays] hasStays:', hasStays, 'hasTransportation:', hasTransportation);
-        if (hasTransportation && activeTrip.transportation) {
-            console.log('[processedDays] Transportation count:', activeTrip.transportation.length);
-            console.log('[processedDays] Transportation data:', activeTrip.transportation);
-        }
-
         if (!hasStays && !hasTransportation) return activeTrip.days;
 
         // Helper to parse "YYYY-MM-DD" safely
@@ -334,49 +313,11 @@ export default function TripDetailsPage() {
                 dayDate.setHours(0, 0, 0, 0);
                 const dayTime = dayDate.getTime();
 
+                if (!hasStays) return newDay;
+
                 // Reset accommodation fields (we re-calculate them from source of truth)
                 newDay.accommodation = undefined;
                 newDay.accommodationCheckout = undefined;
-
-                // Sync Transportation (Project global transportation onto day if they match date)
-                if (activeTrip.transportation !== undefined) {
-                    if (activeTrip.transportation.length === 0) {
-                        newDay.transportation = [];
-                    } else {
-                        // Use ISO date string for comparison (YYYY-MM-DD) to avoid timezone issues
-                        const dayDateStr = dayDate.toISOString().split('T')[0];
-                        console.log(`[processedDays] Processing day: ${dayDateStr}`);
-
-                        newDay.transportation = activeTrip.transportation.filter(f => {
-                            // departureTime is timestamp
-                            let fDate: Date;
-                            const depTime = f.departureTime as unknown as { seconds?: number; toDate?: () => Date };
-                            if (depTime?.seconds !== undefined) {
-                                fDate = new Date(depTime.seconds * 1000);
-                            } else if (typeof depTime?.toDate === 'function') {
-                                fDate = depTime.toDate();
-                            } else {
-                                fDate = new Date(f.departureTime as unknown as string | number | Date);
-                            }
-
-                            if (isNaN(fDate.getTime())) {
-                                console.log('[processedDays] Invalid date for transport:', f);
-                                return false;
-                            }
-
-                            // Normalize transport date to midnight to compare dates only
-                            const transportDate = new Date(fDate);
-                            transportDate.setHours(0, 0, 0, 0);
-                            const transportDateStr = transportDate.toISOString().split('T')[0];
-                            const matches = transportDateStr === dayDateStr;
-                            console.log(`[processedDays] Transport ${f.flightNumber || f.airline} departure: ${fDate.toISOString()}, normalized to: ${transportDateStr}, day: ${dayDateStr}, matches:`, matches);
-
-                            return matches;
-                        });
-
-                        console.log(`[processedDays] Day ${dayDateStr} transport count:`, newDay.transportation.length);
-                    }
-                }
 
                 // Find matching stays for this day
                 if (hasStays && activeTrip.stays) {
@@ -782,7 +723,11 @@ export default function TripDetailsPage() {
 
     const handleDeleteTransport = async (id: string) => {
         if (!activeTrip) return;
-        await useTripStore.getState().removeTransportation(activeTrip.id, id);
+        try {
+            await useTripStore.getState().removeTransportation(activeTrip.id, id);
+        } catch {
+            alert('Could not delete this transport. Check your connection and try again.');
+        }
     };
 
     const handleSaveAccommodation = async (accommodationData: Partial<AccommodationDetails>) => {
@@ -1240,9 +1185,9 @@ export default function TripDetailsPage() {
                                                 {user.displayName || 'Traveler'}
                                             </span>
                                             <div className="flex items-center gap-1">
-                                                <div className={`w-1.5 h-1.5 rounded-full ${isSyncing || loading ? 'bg-amber-500 animate-spin' : 'bg-green-500'}`} />
+                                                <div className={`w-1.5 h-1.5 rounded-full ${loading ? 'bg-amber-500 animate-spin' : 'bg-green-500'}`} />
                                                 <span className="text-[8px] text-gray-500 dark:text-gray-400 uppercase tracking-wider font-bold">
-                                                    {isSyncing || loading ? 'Syncing' : 'Synced'}
+                                                    {loading ? 'Syncing' : 'Synced'}
                                                 </span>
                                             </div>
                                         </div>

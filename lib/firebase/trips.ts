@@ -5,6 +5,7 @@ import {
     deleteDoc,
     doc,
     getDocs,
+    getDocsFromServer,
     getDocsFromCache,
     getDoc,
     query,
@@ -63,7 +64,7 @@ export const createTrip = async (tripData: Partial<Trip>): Promise<Trip> => {
 };
 
 // Get all trips for the current user
-export const getUserTrips = async (): Promise<Trip[]> => {
+export const getUserTrips = async (serverOnly = false): Promise<Trip[]> => {
     const { auth } = ensureInitialized();
     const user = auth.currentUser;
 
@@ -77,19 +78,24 @@ export const getUserTrips = async (): Promise<Trip[]> => {
         orderBy('startDate', 'desc')
     );
 
+    if (serverOnly) {
+        const snapshot = await getDocsFromServer(q);
+        return snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })) as Trip[];
+    }
+
     try {
         const querySnapshot = await getDocs(q);
         return querySnapshot.docs.map(doc => ({
-            id: doc.id,
-            ...doc.data()
+            ...doc.data(),
+            id: doc.id
         })) as Trip[];
     } catch (error) {
         console.warn('Network fetch failed, attempting cache fallback:', error);
         try {
             const cacheSnapshot = await getDocsFromCache(q);
             return cacheSnapshot.docs.map(doc => ({
-                id: doc.id,
-                ...doc.data()
+                ...doc.data(),
+                id: doc.id
             })) as Trip[];
         } catch (cacheError) {
             console.error('Cache fallback also failed:', cacheError);
@@ -105,7 +111,7 @@ export const getTripById = async (tripId: string): Promise<Trip | null> => {
     const docSnap = await getDoc(docRef);
 
     if (docSnap.exists()) {
-        return { id: docSnap.id, ...docSnap.data() } as Trip;
+        return { ...docSnap.data(), id: docSnap.id } as Trip;
     } else {
         return null;
     }
